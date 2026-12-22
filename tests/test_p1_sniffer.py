@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from datasetu.sniffer import detect_delimiter, detect_encoding, sniff
+from datasetu.sniffer import detect_delimiter, detect_encoding, sniff, sniff_bytes
 
 
 def test_detect_encoding_utf8_and_cp1252():
@@ -34,7 +34,7 @@ def test_detect_delimiter():
 
 
 def test_sniff_messy_csv():
-    csv_path = Path("demo/scheme_spend_messy.csv")
+    csv_path = Path("tests/fixtures/made_up/scheme_spend_messy.csv")
     assert csv_path.exists(), "Messy CSV demo file must exist"
 
     result = sniff(csv_path)
@@ -65,7 +65,7 @@ def test_sniff_messy_csv():
 
 
 def test_sniff_messy_xlsx():
-    xlsx_path = Path("demo/scheme_spend_messy.xlsx")
+    xlsx_path = Path("tests/fixtures/made_up/scheme_spend_messy.xlsx")
     assert xlsx_path.exists(), "Messy XLSX demo file must exist"
 
     result = sniff(xlsx_path)
@@ -142,3 +142,28 @@ def test_sniff_http_url():
         assert result.last_modified == "Fri, 30 Oct 2026 12:00:00 GMT"
         assert len(result.table) == 1
         assert result.columns == ["state", "district", "amount"]
+
+
+def test_title_with_a_comma_is_not_a_header():
+    raw = b"Spending by district, 2024-25\nState,District,Amount,Year\nGoa,North Goa,5,2024\nGoa,South Goa,6,2024\n"
+    result = sniff_bytes(raw)
+    assert result.columns == ["State", "District", "Amount", "Year"]
+    assert result.preamble == ["Spending by district 2024-25"]
+
+
+def test_prose_and_empty_files_are_refused():
+    with pytest.raises(ValueError, match="doesn’t look like a table"):
+        sniff(Path("tests/fixtures/made_up/failure_case_non_tabular_prose.txt"))
+    with pytest.raises(ValueError, match="is empty"):
+        sniff(Path("tests/fixtures/made_up/failure_case_corrupt_empty_file.csv"))
+
+
+def test_repeated_and_blank_headers_get_unique_names():
+    result = sniff_bytes(b"a,a,,b\n1,2,3,4\n5,6,7,8\n")
+    assert result.columns == ["a", "a_2", "column_3", "b"]
+
+
+@pytest.mark.parametrize("path", sorted(Path("tests/fixtures/made_up").glob("*.csv")), ids=lambda p: p.stem)
+def test_every_fixture_reads(path):
+    if path.stat().st_size:
+        assert len(sniff(path).table) > 0

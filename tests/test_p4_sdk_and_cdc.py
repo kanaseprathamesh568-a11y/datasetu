@@ -15,12 +15,12 @@ from datasetu.normalizer import normalize
 from datasetu.router import build_app
 from datasetu.sdk_generator import generate_sdk
 from datasetu.sniffer import sniff
-from scripts.mock_portal import app as mock_portal_app
+from tests.mock_portal import app as mock_portal_app
 
 
 @pytest.fixture(scope="module")
 def datasetu_fastapi_app():
-    csv_path = Path("demo/scheme_spend_messy.csv")
+    csv_path = Path("tests/fixtures/made_up/scheme_spend_messy.csv")
     sniff_res = sniff(csv_path)
     norm_tbl, report = normalize(
         table=sniff_res.table,

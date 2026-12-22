@@ -1,95 +1,78 @@
-"""Tricky and Ambiguous LGD District Entity Resolution Safety Tests.
+"""District matching. The rule under test: one clear answer, or none."""
 
-What this test suite verifies:
-1. Strict Disambiguation: Same-named districts across different states (e.g., Bilaspur
-   in Himachal Pradesh vs Chhattisgarh) MUST NEVER be guessed when state_hint is missing.
-2. Needs-Review Flags: Any match that has uncertainty, low fuzzy confidence (<90%),
-   or missing state verification must be flagged with `needs_review=True` and a clear reason.
-3. High-Confidence Safe Matches: Exact matches with valid state hints must have
-   `needs_review=False` and `confidence_tier="high"`.
-4. Historical and Renamed Districts: Official alias crosswalks (e.g. Poona -> Pune,
-   Gurgaon -> Gurugram, Belgaum -> Belagavi, Calcutta -> Kolkata).
-5. Garbage & Sentinel Strings: Footnotes, asterisks, non-territorial entries must safely unmatch.
-"""
+from collections import Counter
 
-from datasetu.normalizer import LGDGazetteer
+import pytest
+
+from datasetu.normalizer import MATCHED, REJECTED, REVIEW, LGDGazetteer, normalize, normalize_text
+from datasetu.sniffer import sniff
+
+gaz = LGDGazetteer.load()
 
 
-def test_ambiguous_same_name_districts_require_state_hint():
-    gaz = LGDGazetteer.load()
-
-    # 1. Bilaspur without state hint -> MUST NOT GUESS!
-    m_no_hint = gaz.resolve("Bilaspur", state_hint=None)
-    assert m_no_hint.method == "unmatched"
-    assert m_no_hint.canonical_name is None
-    assert m_no_hint.needs_review is True
-    assert "Ambiguous" in m_no_hint.review_reason
-    assert "State hint required" in m_no_hint.review_reason
-
-    # 2. Bilaspur with Himachal Pradesh hint
-    m_hp = gaz.resolve("Bilaspur", state_hint="Himachal Pradesh")
-    assert m_hp.method == "exact"
-    assert m_hp.canonical_name == "Bilaspur"
-    assert m_hp.state_code == 2
-    assert m_hp.needs_review is False
-    assert m_hp.confidence_tier == "high"
-
-    # 3. Bilaspur with Chhattisgarh hint (and alias CG)
-    m_cg = gaz.resolve("Bilaspur", state_hint="CG")
-    assert m_cg.method == "exact"
-    assert m_cg.canonical_name == "Bilaspur"
-    assert m_cg.state_code == 22
-    assert m_cg.needs_review is False
-    assert m_cg.confidence_tier == "high"
+def test_directory_is_sound():
+    codes = Counter(d["district_code"] for d in gaz.districts)
+    assert len(codes) == len(gaz.districts) == 783
+    assert len({(d["latitude"], d["longitude"]) for d in gaz.districts}) == 783
+    assert all(6 < d["latitude"] < 38 and 68 < d["longitude"] < 98 for d in gaz.districts)
 
 
-def test_renamed_and_historical_aliases():
-    gaz = LGDGazetteer.load()
-
-    # Poona -> Pune (Maharashtra)
-    m_pune = gaz.resolve("Poona", state_hint="Maharashtra")
-    assert m_pune.canonical_name == "Pune"
-    assert m_pune.district_code == 521
-    assert m_pune.needs_review is False
-
-    # Gurgaon -> Gurugram (Haryana)
-    m_ggn = gaz.resolve("Gurgaon", state_hint="Haryana")
-    assert m_ggn.canonical_name == "Gurugram"
-    assert m_ggn.district_code == 70
-    assert m_ggn.needs_review is False
-
-    # Belgaum -> Belagavi (Karnataka)
-    m_bel = gaz.resolve("Belgaum", state_hint="Karnataka")
-    assert m_bel.canonical_name == "Belagavi"
-    assert m_bel.district_code == 555
-    assert m_bel.needs_review is False
-
-    # Calcutta -> Kolkata (West Bengal)
-    m_kol = gaz.resolve("Calcutta", state_hint="West Bengal")
-    assert m_kol.canonical_name == "Kolkata"
-    assert m_kol.district_code == 317
-    assert m_kol.needs_review is False
+def test_no_name_points_at_two_districts_in_one_state():
+    owners = {}
+    for d in gaz.districts:
+        for name in [d["canonical_name"], *d["aliases"]]:
+            k = (d["state_code"], normalize_text(name))
+            assert owners.setdefault(k, d["district_code"]) == d["district_code"], k
 
 
-def test_confidence_tiers_and_review_flags():
-    gaz = LGDGazetteer.load()
+@pytest.mark.parametrize("name, state, code, current", [
+    ("Pune", "Maharashtra", 490, "Pune"), ("Poona", "MH", 490, "Pune"), ("Belgaum", "Karnataka", 527, "Belagavi"),
+    ("Bijapur", "Karnataka", 530, "Vijayapura"), ("Bijapur", "Chhattisgarh", 636, "Bijapur"),
+    ("Bangalore (U)", "KA", 525, "Bengaluru Urban"), ("Gurgaon", "Haryana", 62, "Gurugram"),
+    ("Calcutta", "West Bengal", 315, "Kolkata"), ("Simla", "Himachal Pradesh", 23, "Shimla"),
+    ("Bilaspur", "HP", 15, "Bilaspur"), ("Bilaspur", "CG", 375, "Bilaspur"), ("Khandwa (East Nimar)", "MP", 405, "East Nimar"),
+    ("Dist. Pune", None, 490, "Pune"), ("  PUNE  ", None, 490, "Pune"),
+])
+def test_clear_matches(name, state, code, current):
+    m = gaz.resolve(name, state)
+    assert (m.verdict, m.district_code, m.canonical_name) == (MATCHED, code, current)
+    assert not m.needs_review
 
-    # 1. Exact match with state hint -> High confidence, no review
-    m_exact = gaz.resolve("Bengaluru Urban", state_hint="Karnataka")
-    assert m_exact.confidence_tier == "high"
-    assert m_exact.needs_review is False
-    assert m_exact.score == 1.0
 
-    # 2. Fuzzy match without state hint -> Must flag needs_review=True
-    m_fuzzy_no_hint = gaz.resolve("Banglore Urban", state_hint=None)
-    assert m_fuzzy_no_hint.canonical_name == "Bengaluru Urban"
-    assert m_fuzzy_no_hint.needs_review is True
-    assert "Verification" in m_fuzzy_no_hint.review_reason or "verification" in m_fuzzy_no_hint.review_reason.lower()
+@pytest.mark.parametrize("name, state, candidates", [
+    ("Bilaspur", None, {15, 375}),
+    ("Bijapur", None, {530, 636}),          # one state's current name is another's older name
+    ("Aurangabad", None, {189, 469}),
+    ("Bilaspur", "All India", {15, 375}),
+    ("Kanpur", "Uttar Pradesh", {156, 157}),
+    ("Pune", "Karnataka", {490}),           # right name, wrong state
+])
+def test_unclear_names_go_to_review(name, state, candidates):
+    m = gaz.resolve(name, state)
+    assert m.verdict == REVIEW
+    assert m.district_code is None and m.canonical_name is None
+    assert {c["district_code"] for c in m.candidates} == candidates
 
-    # 3. Non-existent district -> Unmatched, needs_review=True, confidence=none
-    m_bogus = gaz.resolve("District of Nowhere 999", state_hint="Karnataka")
-    assert m_bogus.method == "unmatched"
-    assert m_bogus.canonical_name is None
-    assert m_bogus.needs_review is True
-    assert m_bogus.confidence_tier == "none"
-    assert "No matching district" in m_bogus.review_reason
+
+def test_compass_words_are_never_smoothed_over():
+    m = gaz.resolve("South East Garo Hills", "Meghalaya")
+    assert m.verdict == REVIEW
+
+
+def test_misspelling_needs_a_state():
+    assert gaz.resolve("Banglore Urban", "Karnataka").district_code == 525
+    assert gaz.resolve("Banglore Urban").verdict == REVIEW
+
+
+@pytest.mark.parametrize("name", ["Total", "Grand Total", "All India", "", "NA", "District of Nowhere 999"])
+def test_things_that_are_not_districts(name):
+    m = gaz.resolve(name, "Karnataka")
+    assert m.verdict == REJECTED and m.district_code is None and m.review_reason
+
+
+def test_real_survey_file():
+    table, report = normalize(sniff("datasetu/data/nfhs5_districts.csv").table)
+    d = report.district_stats
+    assert (d.total_districts, d.safe_matches, d.needs_review, d.rejected) == (707, 705, 2, 0)
+    codes = [c for c in table["lgd_district_code"].to_pylist() if c]
+    assert len(codes) == len(set(codes))  # no two rows claim the same district

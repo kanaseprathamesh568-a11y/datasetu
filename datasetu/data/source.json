@@ -1,0 +1,25 @@
+{
+  "title": "Health and living conditions by district (NFHS-5)",
+  "publisher": "International Institute for Population Sciences, for the Ministry of Health and Family Welfare",
+  "survey": "National Family Health Survey 5, fieldwork 2019 to 2021",
+  "file": "nfhs5_districts.csv",
+  "via": "India Geodata, which copied 12 indicators from the district fact sheets",
+  "via_url": "https://github.com/yashveeeeeeer/india-geodata/tree/main/data/healthcare/nfhs5-districts",
+  "licence": "CC BY 4.0",
+  "retrieved": "2026-12-22",
+  "status": "Provisional fact sheets. Check the official fact sheet before quoting a figure.",
+  "indicators": [
+    {"id": "stunted_pct", "label": "Stunted children", "definition": "Children under 5 who are too short for their age", "better": "low", "words": ["stunting", "stunted", "stunted children", "short for age"]},
+    {"id": "wasted_pct", "label": "Wasted children", "definition": "Children under 5 who are too thin for their height", "better": "low", "words": ["wasting", "wasted", "wasted children", "thin for height"]},
+    {"id": "severely_wasted_pct", "label": "Severely wasted children", "definition": "Children under 5 who are far too thin for their height", "better": "low", "words": ["severe wasting", "severely wasted", "severely wasted children"]},
+    {"id": "underweight_pct", "label": "Underweight children", "definition": "Children under 5 who weigh too little for their age", "better": "low", "words": ["underweight", "underweight children"]},
+    {"id": "children_anaemic_pct", "label": "Anaemic children", "definition": "Children aged 6 to 59 months with anaemia", "better": "low", "words": ["child anaemia", "child anemia", "children anaemia", "anaemic children", "anemic children", "anaemia in children", "anemia in children", "anaemia among children", "anemia among children"]},
+    {"id": "women_anaemic_pct", "label": "Anaemic women", "definition": "Women aged 15 to 49 with anaemia", "better": "low", "words": ["anaemic women", "anemic women", "women anaemia", "women anemia", "anaemia in women", "anemia in women", "anaemia among women", "anemia among women"]},
+    {"id": "fully_vaccinated_pct", "label": "Fully vaccinated children", "definition": "Children aged 12 to 23 months fully vaccinated, by card or mother’s recall", "better": "high", "words": ["vaccination", "vaccinated", "fully vaccinated", "immunisation", "immunization", "vaccinated children"]},
+    {"id": "institutional_births_pct", "label": "Births in a health facility", "definition": "Births in the five years before the survey that took place in a health facility", "better": "high", "words": ["institutional births", "institutional delivery", "institutional deliveries", "hospital births", "births in a health facility", "hospital delivery"]},
+    {"id": "women_literate_pct", "label": "Literate women", "definition": "Women aged 15 to 49 who can read", "better": "high", "words": ["women literacy", "female literacy", "literate women", "literacy among women", "literacy of women", "women who are literate", "women's literacy", "literacy", "literacy rate"]},
+    {"id": "improved_sanitation_pct", "label": "Improved sanitation", "definition": "People in households with an improved toilet they don’t share", "better": "high", "words": ["sanitation", "improved sanitation", "toilet", "toilets"]},
+    {"id": "improved_drinking_water_pct", "label": "Improved drinking water", "definition": "People in households with an improved drinking-water source", "better": "high", "words": ["drinking water", "improved drinking water", "safe water", "clean water"]},
+    {"id": "electricity_pct", "label": "Electricity at home", "definition": "People in households with electricity", "better": "high", "words": ["electricity", "electrification", "electric power"]}
+  ]
+}

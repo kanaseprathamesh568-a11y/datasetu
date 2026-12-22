@@ -1,5 +1,5 @@
 ---
-name: 💡 Feature Request / Gazetteer Improvement
+name: Feature Request / Gazetteer Improvement
 about: Suggest an enhancement or submit a new district / alias mapping
 title: "[FEATURE]: "
 labels: ["enhancement"]
@@ -16,7 +16,7 @@ Explain how you would like DataSetu to handle this.
 If you are suggesting newly created districts or historical aliases, please provide:
 - **Canonical District Name**:
 - **State Name & ISO Code**:
-- **Statutory LGD Code (from lgd.gov.in)**:
+- **Statutory LGD Code (from lgdirectory.gov.in)**:
 - **Known Alternate Spellings / Aliases**:
 - **Official Gazette Notification or Source Reference**:
 

@@ -1,12 +1,12 @@
 # Contributing to DataSetu
 
-Thank you for your interest in contributing to DataSetu! We are an open-source project dedicated to making India's public data instantly accessible to builders, researchers, and citizens.
+Thank you for your interest in contributing to DataSetu! We are an open-source project that cleans Indian government tables and checks their districts.
 
 ## Getting Started
 
 1. Fork and clone the repository:
    ```bash
-   git clone https://github.com/datasetu/datasetu.git
+   git clone https://github.com/kanaseprathamesh568-a11y/datasetu.git
    cd datasetu
    ```
 2. Create and activate a Python virtual environment:
@@ -29,11 +29,17 @@ Thank you for your interest in contributing to DataSetu! We are an open-source p
   ```bash
   ruff check .
   ```
-- Test demo pipeline:
+- Try it on the made-up example:
   ```bash
-  make demo-data
-  datasetu inspect demo/scheme_spend_messy.csv
+  datasetu inspect datasetu/data/samples/messy_example.csv
   ```
+
+## Two rules for changes
+
+- **Never guess.** If two districts could fit, the row goes to review. Add a test to `tests/test_tricky_lgd_cases.py`.
+- **Never show made-up figures as real.** Invented rows belong in `tests/fixtures/made_up` or in a sample that says so.
+
+To add an older district name, edit `scripts/aliases.json` with a source in your pull request, then run `scripts/build_lgd.py`.
 
 ## Commit Guidelines
 

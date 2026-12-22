@@ -187,7 +187,7 @@ pre { background: var(--ledger); padding: 0.8rem 1rem; overflow: auto; margin: 0
 
 @media (max-width: 1180px) {
   .ledger-wrap, .calls { grid-template-columns: minmax(0, 1fr); }
-  .legend { left: auto; right: 1rem; }
+  .legend { left: auto; right: 1rem; bottom: 7.5rem; } /* clear of the zoom buttons and map credit */
   body.detail-open .legend { display: none; }
 }
 @media (max-width: 860px) {

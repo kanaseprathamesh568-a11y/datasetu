@@ -4,26 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "datasetu"
-version = "1.0.0"
-description = "Autonomous National Open Data to Open API Engine with Bharat Entity Intelligence"
+version = "2.0.0"
+description = "Clean Indian government tables, check their districts against the official directory, and serve them as an API"
 readme = "README.md"
 authors = [{ name = "Team DataSetu" }]
 license = "Apache-2.0"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
-    "duckdb>=0.9.0",
-    "fastapi>=0.100.0",
-    "uvicorn[standard]>=0.23.0",
-    "pydantic>=2.0.0",
-    "pyarrow>=14.0.0",
-    "typer>=0.9.0",
-    "rich>=13.0.0",
-    "chardet>=5.2.0",
-    "httpx>=0.25.0",
-    "jinja2>=3.1.0",
-    "openpyxl>=3.1.0",
-    "rapidfuzz>=3.0.0",
-    "watchfiles>=0.21.0"
+    "duckdb>=1.2",
+    "fastapi>=0.110",
+    "uvicorn>=0.23",
+    "pydantic>=2.0",
+    "pyarrow>=14.0",
+    "typer>=0.9",
+    "rich>=13.0",
+    "httpx>=0.25",
+    "jinja2>=3.1",
+    "openpyxl>=3.1",
+    "rapidfuzz>=3.0",
 ]
 
 [project.optional-dependencies]
@@ -38,14 +36,14 @@ datasetu = "datasetu.cli:app"
 
 [tool.setuptools.packages.find]
 include = ["datasetu*"]
-exclude = ["demo*", "scripts*", "tests*", "docs*"]
+exclude = ["scripts*", "tests*", "docs*"]
 
 [tool.setuptools.package-data]
-datasetu = ["data/*.json", "static/*"]
+datasetu = ["data/*", "data/samples/*", "static/*", "static/vendor/*", "static/fonts/*"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
@@ -56,4 +54,5 @@ testpaths = ["tests"]
 pythonpath = ["."]
 python_files = ["test_*.py"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 

@@ -9,45 +9,41 @@ from datasetu.cli import app
 runner = CliRunner()
 
 
-def test_cli_version():
-    result = runner.invoke(app, ["version"])
+MESSY = "tests/fixtures/made_up/scheme_spend_messy.csv"
+
+
+def test_version():
+    assert "2.0.0" in runner.invoke(app, ["version"]).output
+
+
+def test_inspect_lists_changes_and_open_rows():
+    result = runner.invoke(app, ["inspect", MESSY])
     assert result.exit_code == 0
-    assert "DataSetu Engine" in result.output
-    assert "0.1.0" in result.output
+    assert "310 rows" in result.output
+    assert "Windows-1252" in result.output
+    assert "to review" in result.output
 
 
-def test_cli_inspect_messy_csv():
-    csv_path = "demo/scheme_spend_messy.csv"
-    result = runner.invoke(app, ["inspect", csv_path])
+def test_clean_writes_a_file(tmp_path: Path):
+    out = tmp_path / "out.csv"
+    result = runner.invoke(app, ["clean", MESSY, "--out", str(out)])
     assert result.exit_code == 0
-    assert "Smart Sniffer Diagnostics" in result.output
-    assert "Bharat Entity Intelligence" in result.output
-    assert "Indian Numeral Conversions" in result.output
-    assert "Inspection complete" in result.output
+    assert "lgd_district_code" in out.read_text(encoding="utf-8").splitlines()[0]
 
 
-def test_cli_bench():
-    csv_path = "demo/scheme_spend_messy.csv"
-    result = runner.invoke(app, ["bench", csv_path, "-n", "15"])
+def test_bench():
+    result = runner.invoke(app, ["bench", MESSY, "-n", "5"])
     assert result.exit_code == 0
-    assert "Live Benchmark Results" in result.output
-    assert "QPS" in result.output
-    assert "Query Latency (p50)" in result.output
+    assert "Clean and match" in result.output
 
 
-def test_cli_sdk_generation(tmp_path: Path):
-    csv_path = "demo/scheme_spend_messy.csv"
-    out_sdk = tmp_path / "cli_generated_sdk.py"
-
-    result = runner.invoke(app, ["sdk", csv_path, "--out", str(out_sdk)])
-    assert result.exit_code == 0
-    assert "Generated typed Python SDK successfully" in result.output
-    assert out_sdk.exists()
-    assert out_sdk.stat().st_size > 1000
+def test_sdk(tmp_path: Path):
+    out = tmp_path / "client.py"
+    assert runner.invoke(app, ["sdk", MESSY, "--out", str(out)]).exit_code == 0
+    compile(out.read_text(encoding="utf-8"), str(out), "exec")
 
 
-def test_cli_error_handling():
-    result = runner.invoke(app, ["inspect", "non_existent_portal_file.csv"])
+def test_missing_file_is_explained():
+    result = runner.invoke(app, ["inspect", "no_such_file.csv"])
     assert result.exit_code == 1
-    assert "DataSetu Pipeline Error" in result.output
-    assert "FileNotFoundError" in result.output
+    assert "File not found" in result.output

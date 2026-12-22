@@ -1,8 +1,3 @@
-# ==============================================================================
-# DataSetu (डेटासेतु) - Production Container
-# Autonomous National Open Data to Open API Engine
-# ==============================================================================
-
 # Build Stage
 FROM python:3.11-slim AS builder
 
@@ -35,8 +30,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /build/wheels /wheels
 COPY pyproject.toml README.md ./
 COPY datasetu/ ./datasetu/
-COPY demo/ ./demo/
-COPY benchmark/ ./benchmark/
 
 RUN pip install --no-cache-dir /wheels/* && \
     pip install --no-cache-dir -e . && \
@@ -58,5 +51,5 @@ ENV PYTHONUNBUFFERED=1 \
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
     CMD curl -f http://127.0.0.1:8000/health || exit 1
 
-# Default execution: serve bundled master dataset
-CMD ["datasetu", "serve", "demo/bharat_governance_master_2026.csv", "--host", "0.0.0.0", "--port", "8000"]
+# Serves the bundled survey. Add a file name to serve your own.
+CMD ["datasetu", "serve", "--host", "0.0.0.0", "--port", "8000"]

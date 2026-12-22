@@ -11,7 +11,7 @@ if command -v python3 &>/dev/null; then
 elif command -v python &>/dev/null; then
     PY_BIN="python"
 else
-    echo "❌ Error: Python 3 is required. Please install Python 3.9+ from python.org"
+    echo "❌ Error: Python 3 is required. Please install Python 3.10+ from python.org"
     exit 1
 fi
 
@@ -37,11 +37,11 @@ pip install -q -e .
 
 echo ""
 echo "=================================================="
-echo "🚀 Launching DataSetu Engine on http://localhost:8000"
-echo "   - National Open Data Portal UI: http://localhost:8000/"
+echo "Starting DataSetu on http://localhost:8000"
+echo "   - Website:                  http://localhost:8000/"
 echo "   - Interactive Swagger Docs:    http://localhost:8000/docs"
 echo "   - REST API Data Feed:         http://localhost:8000/v1/data"
 echo "=================================================="
 echo ""
 
-python -m datasetu.cli serve demo/bharat_governance_master_2026.csv --port 8000 --cdc
+python -m datasetu.cli serve --port 8000

@@ -1,0 +1,662 @@
+{
+ "2": [
+  "Badgam"
+ ],
+ "3": [
+  "Baramula"
+ ],
+ "9": [
+  "Leh"
+ ],
+ "10": [
+  "Punch"
+ ],
+ "12": [
+  "Rajauri"
+ ],
+ "20": [
+  "Kulu"
+ ],
+ "21": [
+  "Lahaul and Spiti",
+  "Lahaul & Spiti",
+  "Lahul & Spiti"
+ ],
+ "23": [
+  "Simla"
+ ],
+ "24": [
+  "Sirmour"
+ ],
+ "28": [
+  "Bhatinda"
+ ],
+ "31": [
+  "Firozpur",
+  "Ferozepore"
+ ],
+ "34": [
+  "Jullundur"
+ ],
+ "39": [
+  "Muktsar"
+ ],
+ "40": [
+  "Nawanshahr",
+  "SBS Nagar"
+ ],
+ "42": [
+  "Ropar"
+ ],
+ "49": [
+  "Dehra Dun"
+ ],
+ "50": [
+  "Hardwar"
+ ],
+ "52": [
+  "Garhwal"
+ ],
+ "54": [
+  "Rudraprayag"
+ ],
+ "56": [
+  "Udham Singh Nagar",
+  "US Nagar"
+ ],
+ "57": [
+  "Uttarkashi"
+ ],
+ "62": [
+  "Gurgaon"
+ ],
+ "63": [
+  "Hissar"
+ ],
+ "75": [
+  "Sonepat"
+ ],
+ "76": [
+  "Yamuna Nagar"
+ ],
+ "77": [
+  "Central Delhi"
+ ],
+ "78": [
+  "East Delhi"
+ ],
+ "80": [
+  "North Delhi"
+ ],
+ "81": [
+  "North East Delhi"
+ ],
+ "82": [
+  "North West Delhi"
+ ],
+ "83": [
+  "South Delhi"
+ ],
+ "84": [
+  "South West Delhi"
+ ],
+ "85": [
+  "West Delhi"
+ ],
+ "95": [
+  "Chittaurgarh"
+ ],
+ "100": [
+  "Sri Ganganagar"
+ ],
+ "120": [
+  "Allahabad"
+ ],
+ "133": [
+  "Badaun"
+ ],
+ "140": [
+  "Faizabad"
+ ],
+ "144": [
+  "Gautam Budh Nagar",
+  "GB Nagar"
+ ],
+ "154": [
+  "Jyotiba Phule Nagar"
+ ],
+ "156": [
+  "Ramabai Nagar"
+ ],
+ "157": [
+  "Cawnpore"
+ ],
+ "159": [
+  "Lakhimpur Kheri"
+ ],
+ "160": [
+  "Kushinagar"
+ ],
+ "163": [
+  "Mahamaya Nagar"
+ ],
+ "175": [
+  "Raebareli"
+ ],
+ "178": [
+  "Sant Kabir Nagar"
+ ],
+ "179": [
+  "Sant Ravidas Nagar",
+  "Sant Ravidas Nagar (Bhadohi)"
+ ],
+ "182": [
+  "Siddharthnagar"
+ ],
+ "187": [
+  "Banaras",
+  "Benares"
+ ],
+ "200": [
+  "Kaimur"
+ ],
+ "207": [
+  "Monghyr"
+ ],
+ "211": [
+  "West Champaran",
+  "Paschim Champaran"
+ ],
+ "213": [
+  "East Champaran",
+  "Purba Champaran",
+  "Purvi Champaran"
+ ],
+ "214": [
+  "Purnea"
+ ],
+ "225": [
+  "East Sikkim"
+ ],
+ "226": [
+  "North Sikkim"
+ ],
+ "227": [
+  "South Sikkim"
+ ],
+ "228": [
+  "West Sikkim",
+  "Gyalsing",
+  "Geyzing"
+ ],
+ "267": [
+  "Siaha"
+ ],
+ "291": [
+  "Kamrup Rural"
+ ],
+ "296": [
+  "Morigaon"
+ ],
+ "297": [
+  "Nowgong"
+ ],
+ "299": [
+  "North Cachar Hills"
+ ],
+ "300": [
+  "Sibsagar"
+ ],
+ "303": [
+  "North 24 Parganas",
+  "North Twenty Four Parganas"
+ ],
+ "304": [
+  "South 24 Parganas",
+  "South Twenty Four Parganas"
+ ],
+ "308": [
+  "Cooch Behar",
+  "Koch Bihar"
+ ],
+ "309": [
+  "Darjiling"
+ ],
+ "310": [
+  "Dakshin Dinajpur",
+  "South Dinajpur"
+ ],
+ "311": [
+  "Uttar Dinajpur",
+  "North Dinajpur"
+ ],
+ "312": [
+  "Hugli"
+ ],
+ "313": [
+  "Haora"
+ ],
+ "315": [
+  "Calcutta"
+ ],
+ "316": [
+  "Malda"
+ ],
+ "317": [
+  "Purba Medinipur",
+  "East Midnapore"
+ ],
+ "318": [
+  "Paschim Medinipur",
+  "West Midnapore"
+ ],
+ "321": [
+  "Puruliya"
+ ],
+ "327": [
+  "East Singhbhum",
+  "Purbi Singhbhum"
+ ],
+ "340": [
+  "Sahibganj"
+ ],
+ "341": [
+  "Seraikela Kharsawan",
+  "Seraikela-Kharsawan"
+ ],
+ "343": [
+  "Pashchimi Singhbhum"
+ ],
+ "344": [
+  "Angul"
+ ],
+ "345": [
+  "Bolangir"
+ ],
+ "346": [
+  "Balasore"
+ ],
+ "351": [
+  "Debagarh"
+ ],
+ "355": [
+  "Jagatsinghpur"
+ ],
+ "356": [
+  "Jajpur"
+ ],
+ "359": [
+  "Phulbani"
+ ],
+ "361": [
+  "Keonjhar"
+ ],
+ "362": [
+  "Khurda"
+ ],
+ "372": [
+  "Subarnapur"
+ ],
+ "376": [
+  "Dakshin Bastar Dantewada"
+ ],
+ "381": [
+  "Uttar Bastar Kanker"
+ ],
+ "382": [
+  "Kawardha"
+ ],
+ "384": [
+  "Koriya"
+ ],
+ "405": [
+  "Khandwa"
+ ],
+ "409": [
+  "Hoshangabad"
+ ],
+ "414": [
+  "West Nimar"
+ ],
+ "438": [
+  "Ahmedabad"
+ ],
+ "441": [
+  "Banaskantha"
+ ],
+ "442": [
+  "Broach"
+ ],
+ "444": [
+  "The Dangs",
+  "Dangs"
+ ],
+ "445": [
+  "Dahod"
+ ],
+ "449": [
+  "Kutch"
+ ],
+ "451": [
+  "Mehsana"
+ ],
+ "454": [
+  "Panchmahal",
+  "Panchmahals"
+ ],
+ "458": [
+  "Sabarkantha"
+ ],
+ "461": [
+  "Baroda"
+ ],
+ "462": [
+  "Bulsar"
+ ],
+ "466": [
+  "Ahilyanagar"
+ ],
+ "468": [
+  "Amraoti"
+ ],
+ "469": [
+  "Chhatrapati Sambhajinagar",
+  "Chhatrapati Sambhaji Nagar",
+  "Sambhajinagar"
+ ],
+ "470": [
+  "Bid"
+ ],
+ "472": [
+  "Buldana"
+ ],
+ "476": [
+  "Gondiya"
+ ],
+ "482": [
+  "Mumbai City",
+  "Bombay"
+ ],
+ "487": [
+  "Nasik"
+ ],
+ "488": [
+  "Dharashiv"
+ ],
+ "490": [
+  "Poona"
+ ],
+ "491": [
+  "Raigarh"
+ ],
+ "496": [
+  "Sholapur"
+ ],
+ "497": [
+  "Thana"
+ ],
+ "500": [
+  "Yeotmal"
+ ],
+ "502": [
+  "Ananthapuramu"
+ ],
+ "504": [
+  "YSR",
+  "YSR Kadapa",
+  "Kadapa",
+  "Cuddapah"
+ ],
+ "512": [
+  "Mahbubnagar"
+ ],
+ "515": [
+  "Nellore",
+  "Sri Potti Sriramulu Nellore"
+ ],
+ "518": [
+  "Rangareddy"
+ ],
+ "520": [
+  "Visakhapatnam",
+  "Vizag"
+ ],
+ "524": [
+  "Bagalkot"
+ ],
+ "525": [
+  "Bangalore",
+  "Bangalore Urban",
+  "Bangalore (U)",
+  "Bengaluru (U)"
+ ],
+ "526": [
+  "Bangalore Rural",
+  "Bangalore (R)",
+  "Bengaluru (R)"
+ ],
+ "527": [
+  "Belgaum"
+ ],
+ "528": [
+  "Bellary"
+ ],
+ "530": [
+  "Bijapur"
+ ],
+ "531": [
+  "Chamarajanagar",
+  "Chamrajnagar"
+ ],
+ "532": [
+  "Chikmagalur"
+ ],
+ "535": [
+  "Davanagere"
+ ],
+ "538": [
+  "Gulbarga"
+ ],
+ "541": [
+  "Coorg"
+ ],
+ "545": [
+  "Mysore"
+ ],
+ "547": [
+  "Shimoga"
+ ],
+ "548": [
+  "Tumkur"
+ ],
+ "549": [
+  "Udipi"
+ ],
+ "550": [
+  "North Canara"
+ ],
+ "553": [
+  "Lakshadweep"
+ ],
+ "554": [
+  "Alleppey"
+ ],
+ "557": [
+  "Cannanore"
+ ],
+ "558": [
+  "Kasargod"
+ ],
+ "559": [
+  "Quilon"
+ ],
+ "561": [
+  "Calicut"
+ ],
+ "563": [
+  "Palghat"
+ ],
+ "565": [
+  "Trivandrum"
+ ],
+ "566": [
+  "Trichur"
+ ],
+ "567": [
+  "Wynad"
+ ],
+ "568": [
+  "Madras"
+ ],
+ "574": [
+  "Kancheepuram"
+ ],
+ "575": [
+  "Kanyakumari"
+ ],
+ "583": [
+  "Ramnad"
+ ],
+ "585": [
+  "Sivagangai"
+ ],
+ "586": [
+  "Tanjore"
+ ],
+ "587": [
+  "Nilgiris"
+ ],
+ "589": [
+  "Tiruvallur"
+ ],
+ "590": [
+  "Tiruvarur"
+ ],
+ "591": [
+  "Tiruchi",
+  "Trichy"
+ ],
+ "593": [
+  "Thiruvannamalai"
+ ],
+ "594": [
+  "Thoothukudi",
+  "Thoothukkudi"
+ ],
+ "596": [
+  "Viluppuram"
+ ],
+ "600": [
+  "Puducherry"
+ ],
+ "602": [
+  "South Andaman"
+ ],
+ "603": [
+  "Nicobar"
+ ],
+ "604": [
+  "Mewat"
+ ],
+ "608": [
+  "Sahibzada Ajit Singh Nagar",
+  "SAS Nagar",
+  "Mohali"
+ ],
+ "618": [
+  "Kamrup Metropolitan"
+ ],
+ "623": [
+  "Bandipore"
+ ],
+ "625": [
+  "Shupiyan"
+ ],
+ "630": [
+  "Chikkaballapur"
+ ],
+ "631": [
+  "Ramnagar"
+ ],
+ "633": [
+  "Kanshiram Nagar"
+ ],
+ "634": [
+  "Tirupur"
+ ],
+ "640": [
+  "Chhatrapati Shahuji Maharaj Nagar"
+ ],
+ "645": [
+  "Gariaband"
+ ],
+ "659": [
+  "Bhim Nagar"
+ ],
+ "660": [
+  "Prabuddh Nagar"
+ ],
+ "661": [
+  "Panchsheel Nagar"
+ ],
+ "668": [
+  "Chhota Udaipur"
+ ],
+ "670": [
+  "South East Delhi"
+ ],
+ "672": [
+  "Aravalli"
+ ],
+ "681": [
+  "Jagtial"
+ ],
+ "687": [
+  "Jayashankar Bhupalpally"
+ ],
+ "689": [
+  "Jangaon"
+ ],
+ "701": [
+  "Charkhi Dadri"
+ ],
+ "707": [
+  "South Salmara-Mankachar"
+ ],
+ "724": [
+  "Lepa Rada"
+ ],
+ "734": [
+  "Gaurela-Pendra-Marwahi"
+ ],
+ "738": [
+  "Vijayanagara"
+ ],
+ "747": [
+  "Dr. B.R. Ambedkar Konaseema"
+ ],
+ "759": [
+  "Khairagarh-Chhuikhadan-Gandai"
+ ],
+ "760": [
+  "Manendragarh-Chirmiri-Bharatpur"
+ ],
+ "761": [
+  "Mohla-Manpur-Ambagarh Chowki"
+ ],
+ "771": [
+  "Gangapur City"
+ ],
+ "776": [
+  "Anupgarh"
+ ],
+ "778": [
+  "Jodhpur Rural"
+ ],
+ "779": [
+  "Sanchore"
+ ],
+ "783": [
+  "Jaipur Rural"
+ ]
+}

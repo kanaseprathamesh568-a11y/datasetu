@@ -1,0 +1,84 @@
+{
+ "checked_on": "2026-12-22",
+ "checks": [
+  {
+   "id": "census-codes",
+   "title": "District codes agree with another project’s",
+   "agree": 614,
+   "compared": 629,
+   "skipped": 80,
+   "detail": "A separate NFHS project gave each district its 2011 census code. We matched the same names to LGD codes, then compared the census code behind each one. 614 of 629 agree. 13 of the 15 differences are in Andhra Pradesh, where that project’s numbering starts after Telangana’s ten districts were removed. The others are Virudhunagar, Tamil Nadu and Purba Barddhaman, West Bengal, where the name is the same in both lists.",
+   "source": "https://github.com/SaiSiddhardhaKalla/NFHS",
+   "differences": [
+    "Anantapur, Andhra Pradesh",
+    "Chittoor, Andhra Pradesh",
+    "East Godavari, Andhra Pradesh",
+    "Guntur, Andhra Pradesh",
+    "Krishna, Andhra Pradesh",
+    "Kurnool, Andhra Pradesh",
+    "Prakasam, Andhra Pradesh",
+    "Sri Potti Sriramulu Nellore, Andhra Pradesh",
+    "Srikakulam, Andhra Pradesh",
+    "Visakhapatnam, Andhra Pradesh",
+    "Vizianagaram, Andhra Pradesh",
+    "West Godavari, Andhra Pradesh",
+    "Y.S.R., Andhra Pradesh",
+    "Virudhunagar, Tamil Nadu",
+    "Purba Barddhaman, West Bengal"
+   ]
+  },
+  {
+   "id": "product-list",
+   "title": "The same holds on a list we didn’t build with",
+   "agree": 727,
+   "compared": 727,
+   "review": 25,
+   "detail": "India Geodata matched the government’s One District One Product list to LGD codes. We ran the same names through DataSetu. It matched 727, and 727 of those have the same code. It sent the other 25 to review or rejected them.",
+   "source": "https://github.com/yashveeeeeeer/india-geodata/tree/main/data/economy/district-products",
+   "differences": [],
+   "left_for_review": [
+    "Ananthpuram (Anantapur), Andhra Pradesh",
+    "Annamayya (Rayachoty), Andhra Pradesh",
+    "NTR (Vijaywada), Andhra Pradesh",
+    "Palnadu (Narasaraopeta), Andhra Pradesh",
+    "Sri Sathya Sai (Puttaparthi), Andhra Pradesh",
+    "Kamrup (M), Assam",
+    "Himmatnagar/Sabarkantha, Gujarat",
+    "Kheda (Nadiad), Gujarat",
+    "Deogarh, Jharkhand",
+    "East Singhbhum (Jamshedpur), Jharkhand",
+    "West Singhbhum (Chaibasa), Jharkhand",
+    "Ballary, Karnataka",
+    "Kalburgi, Karnataka",
+    "Yadagiri, Karnataka",
+    "Badhwani, Madhya Pradesh",
+    "Dhar (Pithampur), Madhya Pradesh",
+    "Sahibzada Ajit Singh Nagar (SAS Nagar)/ Mohali, Punjab",
+    "Shahid Bhagat Singh Nagar (Nawanshahar), Punjab",
+    "Salumber, Rajasthan",
+    "Tiruchi (Thiruchirappalli), Tamil Nadu",
+    "Khamman, Telangana",
+    "Warangal Rural, Telangana",
+    "Warangal Urban (Hanumakonda), Telangana",
+    "Paschim Medinipur (West Medinipur), West Bengal",
+    "Purba Medinipur (East Medinipur), West Bengal"
+   ]
+  },
+  {
+   "id": "values",
+   "title": "Figures agree with a separate transcription",
+   "agree": 4060,
+   "compared": 4060,
+   "detail": "Another project copied the first-phase fact sheets separately. Across 339 districts, 4,060 of 4,060 figures are the same after cleaning.",
+   "source": "https://github.com/pratapvardhan/NFHS-5",
+   "differences": []
+  }
+ ],
+ "limits": [
+  "The district list is a 2023–24 snapshot. Districts created, renamed or abolished since then aren’t in it.",
+  "A match means the same administrative unit, not the same land. If a district was split after a file was published, its old figures cover a larger area than the district does today.",
+  "Spelling rules were tested on the survey file shown here, so expect more rows in review on a new file.",
+  "Only districts and states are matched. Blocks, tehsils and villages are left as they are.",
+  "Survey figures are estimates from a sample. Figures marked “small sample” are less certain."
+ ]
+}

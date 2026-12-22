@@ -1,35 +1,13 @@
-"""Security, Rate-Limiting, and Hardening Module for DataSetu Engine.
-
-What this module does:
-1. SecurityHeadersMiddleware:
-   - Injects defense-in-depth HTTP security headers (CSP, HSTS, X-Frame-Options,
-     X-Content-Type-Options, Referrer-Policy, Permissions-Policy).
-   - Masks server technology banners (Server: DataSetu-Secure-Engine).
-2. RateLimitMiddleware:
-   - Sliding-window in-memory rate limiter per client IP.
-   - Protects against Denial-of-Service (DoS) and automated query flooding.
-   - Emits RFC-compliant X-RateLimit-* and Retry-After headers.
-3. RequestSizeLimitMiddleware:
-   - Rejects oversized HTTP request bodies (exceeding 10MB) with HTTP 413.
-4. PathTraversalGuard:
-   - Strictly enforces canonical directory boundaries for file downloads.
-5. ErrorSanitizer:
-   - Prevents internal database connection strings, paths, and tracebacks
-     from leaking to clients in HTTP 500 error payloads.
-
-Why it exists:
-Production GovTech and Bharat data platforms handle critical public resources.
-Hardening protects against injection, directory traversal, resource exhaustion,
-and unauthorized framing.
-"""
+"""Security headers, rate limits, body limits and safe fetching of public files."""
 
 from __future__ import annotations
 
 import time
 from collections import defaultdict
-from pathlib import Path
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Tuple
+from urllib.parse import urljoin, urlsplit
 
+import httpx
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -44,22 +22,19 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Defense-in-depth headers
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
-        response.headers["X-XSS-Protection"] = "1; mode=block"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        response.headers["Server"] = "DataSetu-Secure-Engine/1.0"
 
-        # Content Security Policy (strict self, allows inline styling, Tailwind CDN, Google Fonts & assets)
-        csp = (
-            "default-src 'self' data: blob:; "
-            "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com data:; "
-            "img-src 'self' data: blob: https://lh3.googleusercontent.com https://*.googleusercontent.com https://images.unsplash.com; "
-            "connect-src 'self' https: data: blob:; "
-            "frame-ancestors 'self';"
+        # Everything the page needs is served from here. The map library starts its
+        # worker from a blob. Swagger UI at /docs loads its own files from a CDN.
+        docs = request.url.path == "/docs"
+        cdn = " https://cdn.jsdelivr.net" if docs else ""
+        inline = " 'unsafe-inline'" if docs else ""
+        response.headers["Content-Security-Policy"] = (
+            f"default-src 'self'; script-src 'self'{inline}{cdn}; style-src 'self' 'unsafe-inline'{cdn}; "
+            f"img-src 'self' data: blob:{' https://fastapi.tiangolo.com' if docs else ''}; font-src 'self'; connect-src 'self'; "
+            "worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
         )
-        response.headers["Content-Security-Policy"] = csp
 
         return response
 
@@ -183,17 +158,38 @@ class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-def verify_safe_file_path(target_file: Path, allowed_root_dir: Path) -> Path:
-    """Path traversal guard verifying target path is strictly inside allowed directory."""
-    canonical_target = target_file.resolve()
-    canonical_root = allowed_root_dir.resolve()
+class FetchRefused(ValueError):
+    """The address isn't one this service will fetch."""
 
-    try:
-        canonical_target.relative_to(canonical_root)
-    except ValueError:
-        raise PermissionError(f"Access denied: path '{target_file}' is outside allowed directory.")
 
-    if not canonical_target.exists() or not canonical_target.is_file():
-        raise FileNotFoundError(f"File not found: {target_file.name}")
+ALLOWED_HOSTS = ("gov.in", "nic.in", "raw.githubusercontent.com")
 
-    return canonical_target
+
+def _check_address(url: str) -> None:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or parts.port not in (None, 443) or parts.username:
+        raise FetchRefused("Use a plain https:// link.")
+    if not any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS):
+        raise FetchRefused("Links must be on a .gov.in or .nic.in site, or raw.githubusercontent.com. "
+                           "For anything else, download the file and upload it.")
+
+
+def fetch_public_file(url: str, max_bytes: int = 4 * 1024 * 1024) -> Tuple[bytes, str]:
+    """Download a file from an allowed host. Each redirect is checked too."""
+    with httpx.Client(timeout=15.0, follow_redirects=False) as client:
+        for _ in range(4):
+            _check_address(url)
+            with client.stream("GET", url) as resp:
+                if resp.is_redirect:
+                    url = urljoin(url, resp.headers.get("location", ""))
+                    continue
+                if resp.status_code != 200:
+                    raise ValueError(f"The site answered with an error ({resp.status_code}).")
+                body = bytearray()
+                for chunk in resp.iter_bytes():
+                    body += chunk
+                    if len(body) > max_bytes:
+                        raise ValueError(f"The file is larger than {max_bytes // (1024 * 1024)} MB.")
+                return bytes(body), resp.headers.get("content-type", "")
+    raise ValueError("The link redirects too many times.")

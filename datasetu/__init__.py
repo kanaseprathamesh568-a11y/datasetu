@@ -1,6 +1,3 @@
-"""DataSetu - Open Data to Open API Engine.
+"""DataSetu: clean Indian government tables and check their districts."""
 
-Turns messy Indian public data files into clean, versioned REST APIs and typed SDKs.
-"""
-
-__version__ = "0.1.0"
+__version__ = "2.0.0"

@@ -1,25 +1,4 @@
-"""Change Data Capture (CDC) worker for DataSetu.
-
-What this module does:
-1. Continuously polls upstream dataset sources (HTTP URLs or local files) for changes.
-2. For HTTP(S) URLs:
-   - Issues async HEAD requests with `If-None-Match` and `If-Modified-Since` headers.
-   - Detects upstream updates via HTTP 200 response headers (bumping ETag or Last-Modified)
-     while receiving 304 Not Modified when unchanged (zero wasted bandwidth).
-3. For Local Files:
-   - Monitors filesystem modification timestamps (`mtime`) and SHA-256 content hashes.
-4. When a mutation is detected:
-   - Invokes the `on_change` callback, allowing DataSetu to re-run the compiler pipeline
-     and execute an atomic zero-downtime transactional swap (`store.swap()`).
-
-Why it exists:
-Government portals frequently revise scheme figures, post budget amendments, and update
-allocations. CDC ensures that downstream APIs stay synchronized with source data automatically.
-
-How it connects to other modules:
-- Monitored by the CLI worker (`datasetu serve --cdc`).
-- Invokes `sniffer.sniff()` -> `normalizer.normalize()` -> `store.swap()`.
-"""
+"""Watch a source file or link, and call back when its contents change."""
 
 from __future__ import annotations
 

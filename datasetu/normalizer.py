@@ -1,30 +1,13 @@
-"""Bharat Normalizer module for DataSetu.
+"""Clean values and match districts.
 
-What this module does:
-1. Normalizes Indian numerical representations into native Python ints and floats:
-   - "2.5 Lakhs" -> 250000.0, "12 Crores" -> 120000000.0, "12,34,567" -> 1234567, "1,45.20*" -> 145.20.
-   - Handles prefixes ("Rs.", "INR", "₹"), footnote markers (*, †, #, ^), accounting negatives "(1,234)",
-     and missing sentinels ("NA", "N.A.", "Nil", "-", "--").
-   - Converts a column to numeric only if >=80% of its non-null values parse cleanly; otherwise preserves text.
-2. Performs district entity resolution against the official Local Government Directory (LGD) seed gazetteer:
-   - Matches canonical district names, alias tables (e.g. Bangalore (U), Gurgaon -> Gurugram, renamed districts),
-     and deterministic fuzzy matching via RapidFuzz.
-   - Disambiguates same-named districts (e.g. Bilaspur in HP vs CG, Aurangabad in MH vs BR) using state hints.
-   - Strictly returns "unmatched" if ambiguous with no state hint (never guesses).
-   - Appends 5 canonical LGD columns: lgd_state_code, lgd_district_code, lgd_district_name,
-     lgd_match_method, and lgd_match_score.
-3. Produces a comprehensive NormalizationReport with conversion statistics, district matching rates,
-   unmatched lists, and timing benchmarks.
+Two rules run through this module:
 
-Why it exists:
-Indian public datasets are saturated with Indian numbering conventions (lakhs/crores) and chaotic
-administrative naming variations that break standard analytics and relational databases. DataSetu
-turns these into standardized, high-speed queryable tabular data.
+* Never guess. A district name gets a code only when exactly one district fits.
+  Everything else is sent to review with the candidates listed, or rejected.
+* Never lose a value silently. A cell that can't be read is reported by row.
 
-How it connects to other modules:
-- Consumes the raw VARCHAR `pyarrow.Table` from `sniffer.sniff()`.
-- Produces a typed `pyarrow.Table` and `NormalizationReport`.
-- The typed table and report are loaded directly into `db.DatasetStore` for FastAPI routing.
+``normalize`` takes the all-text table from ``sniffer.sniff`` and returns a typed
+table plus a ``NormalizationReport`` describing every change.
 """
 
 from __future__ import annotations
@@ -32,58 +15,76 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import pyarrow as pa
 from rapidfuzz import fuzz
 
+MATCHED, REVIEW, REJECTED = "matched", "review", "rejected"
+
+# At or above ACCEPT a misspelling is accepted, if the state is known and no
+# other district comes close. Between SUGGEST and ACCEPT it is only suggested.
+ACCEPT, SUGGEST, MARGIN = 90.0, 75.0, 6.0
+
+# "East Garo Hills" and "West Garo Hills" are 94% alike and are different places.
+TELLING_WORDS = {
+    "north", "south", "east", "west", "upper", "lower", "central", "new", "old",
+    "urban", "rural", "city", "suburban", "gramin", "dehat", "nagar", "metro", "metropolitan",
+    "uttar", "dakshin", "purba", "purbi", "paschim", "pashchim",
+}
+
 
 @dataclass
 class LGDMatch:
-    """Result of an LGD district entity resolution query with safety flags."""
+    """The outcome for one district name."""
 
     state_code: Optional[int]
     district_code: Optional[int]
     canonical_name: Optional[str]
-    method: str  # "exact", "alias", "fuzzy", or "unmatched"
-    score: float  # 1.0 for exact/alias, 0.0 - 1.0 for fuzzy/unmatched
+    method: str  # exact, alias, fuzzy or unmatched
+    score: float
     state_name: Optional[str] = None
     needs_review: bool = False
     review_reason: Optional[str] = None
-    confidence_tier: str = "none"  # "high", "medium", "low", "none"
+    confidence_tier: str = "none"  # high, medium or none
+    verdict: str = REJECTED
+    candidates: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
 class ColumnConversionStats:
-    """Conversion statistics for an individual table column."""
-
     original_type: str
     target_type: str
     converted_count: int
     nulled_count: int
     total_count: int
     sample_values: List[Any] = field(default_factory=list)
+    examples: List[Dict[str, Any]] = field(default_factory=list)
+    unreadable: List[Dict[str, Any]] = field(default_factory=list)
+    note: Optional[str] = None
 
 
 @dataclass
 class DistrictMatchStats:
-    """Aggregate statistics for district entity resolution."""
-
     total_districts: int
     matched_exact: int
     matched_alias: int
     matched_fuzzy: int
     unmatched: int
     needs_review: int = 0
+    rejected: int = 0
     safe_matches: int = 0
     unmatched_names: List[str] = field(default_factory=list)
 
 
 @dataclass
 class NormalizationReport:
-    """Comprehensive report detailing transformations applied by the normalizer."""
+    """Everything that was changed, and everything that couldn't be."""
 
     columns_converted: Dict[str, ColumnConversionStats]
     district_stats: DistrictMatchStats
@@ -93,398 +94,363 @@ class NormalizationReport:
     header_row_index: Optional[int] = None
     preamble_rows_stripped: Optional[int] = None
     notes: List[str] = field(default_factory=list)
+    district_column: Optional[str] = None
+    state_column: Optional[str] = None
 
     def summary_dict(self) -> Dict[str, Any]:
-        """Convert report to JSON-serializable dictionary."""
+        d = self.district_stats
         return {
             "total_rows": self.total_rows,
             "encoding": self.encoding,
             "header_row_index": self.header_row_index,
             "preamble_rows_stripped": self.preamble_rows_stripped,
+            "district_column": self.district_column,
+            "state_column": self.state_column,
             "columns_converted": {
-                k: {
-                    "original_type": v.original_type,
-                    "target_type": v.target_type,
-                    "converted_count": v.converted_count,
-                    "nulled_count": v.nulled_count,
-                    "total_count": v.total_count,
+                name: {
+                    "original_type": c.original_type,
+                    "target_type": c.target_type,
+                    "converted_count": c.converted_count,
+                    "nulled_count": c.nulled_count,
+                    "total_count": c.total_count,
+                    "examples": c.examples,
+                    "unreadable": c.unreadable,
+                    "note": c.note,
                 }
-                for k, v in self.columns_converted.items()
+                for name, c in self.columns_converted.items()
             },
             "district_stats": {
-                "total_districts": self.district_stats.total_districts,
-                "matched_exact": self.district_stats.matched_exact,
-                "matched_alias": self.district_stats.matched_alias,
-                "matched_fuzzy": self.district_stats.matched_fuzzy,
-                "unmatched": self.district_stats.unmatched,
-                "needs_review": getattr(self.district_stats, "needs_review", 0),
-                "safe_matches": getattr(self.district_stats, "safe_matches", 0),
-                "unmatched_names": self.district_stats.unmatched_names,
+                "total_districts": d.total_districts,
+                "matched": d.safe_matches,
+                "matched_exact": d.matched_exact,
+                "matched_alias": d.matched_alias,
+                "matched_fuzzy": d.matched_fuzzy,
+                "needs_review": d.needs_review,
+                "rejected": d.rejected,
+                "unmatched": d.unmatched,
+                "safe_matches": d.safe_matches,
+                "unmatched_names": d.unmatched_names,
             },
             "timings_ms": self.timings_ms,
             "notes": self.notes,
         }
 
 
+# --------------------------------------------------------------------------
+# Text and numbers
+# --------------------------------------------------------------------------
+
+@lru_cache(maxsize=20000)
 def normalize_text(text: Optional[str]) -> str:
-    """Normalize administrative text: lowercase, expand parentheticals, strip punctuation."""
+    """Fold a place name for comparison: case, punctuation, '&' and '(U)'/'(R)'."""
     if not text:
         return ""
-    s = str(text).lower().strip()
-    s = s.replace("\u00a0", " ")
-    # Expand parenthetical suffixes
-    s = re.sub(r"\(u\b|\(urban\)", "urban", s)
-    s = re.sub(r"\(r\b|\(rural\)", "rural", s)
-    s = re.sub(r"\(cg\b|\(chhattisgarh\)", "chhattisgarh", s)
-    s = re.sub(r"\(hp\b|\(himachal\)", "himachal", s)
-    s = re.sub(r"\(mh\b|\(maharashtra\)", "maharashtra", s)
-    s = re.sub(r"\(br\b|\(bihar\)", "bihar", s)
-    # Remove punctuation
-    s = re.sub(r"[^\w\s]", " ", s)
-    # Collapse whitespace
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
+    s = str(text).replace("\u00a0", " ").lower()
+    s = re.sub(r"\(\s*u\s*\)", " urban ", s)
+    s = re.sub(r"\(\s*r\s*\)", " rural ", s)
+    s = s.replace("&", " and ")
+    s = re.sub(r"[^\w\s]|_", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
 
 
-def parse_indian_number(raw: Any) -> Optional[Union[int, float]]:
-    """Parse Indian formatted numerics into native int, float, or None.
+SENTINELS = {
+    "", "-", "--", "---", "na", "n.a.", "n.a", "n/a", "nil", "none", "null", "nd", "n.d.",
+    "not available", "not applicable", "unspecified", "unknown", "..", "...", "*",
+}
 
-    Examples:
-    - "2.5 Lakhs" -> 250000.0
-    - "12 Crores" -> 120000000.0
-    - "12,34,567" -> 1234567
-    - "1,45.20*"  -> 145.20
-    - "Rs. 50,000" -> 50000
-    - "(1,234)"    -> -1234
-    - "NA", "Nil", "-" -> None
+UNITS = (
+    (re.compile(r"\b(crores?|crs?\.?)(?=\s|$)", re.I), 1e7),
+    (re.compile(r"\b(lakhs?|lacs?|lakh?s?\.?)(?=\s|$)", re.I), 1e5),
+    (re.compile(r"\b(thousands?)\b", re.I), 1e3),
+)
+
+
+def is_missing(raw: Any) -> bool:
+    return raw is None or str(raw).replace("\u00a0", " ").strip().lower() in SENTINELS
+
+
+def parse_indian_number(raw: Any, parens_negative: bool = True) -> Optional[Union[int, float]]:
+    """Read a number the way Indian government tables write it, or return None.
+
+    >>> parse_indian_number("2.5 Lakhs"), parse_indian_number("12,34,567")
+    (250000.0, 1234567)
+    >>> parse_indian_number("२,०००/-"), parse_indian_number("(1,234)")
+    (2000, -1234)
+
+    Accounts write negatives in brackets. Survey tables use the same brackets to
+    mean "small sample", so pass ``parens_negative=False`` for percentages.
     """
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
         return raw
+    if is_missing(raw):
+        return None
 
     s = str(raw).replace("\u00a0", " ").strip()
-    if not s:
-        return None
-
-    # Common portal missing/sentinel strings
-    sentinels = {
-        "",
-        "-",
-        "--",
-        "---",
-        "na",
-        "n.a.",
-        "n/a",
-        "nil",
-        "none",
-        "null",
-        "nd",
-        "n.d.",
-        "not available",
-        "unspecified",
-        "unknown",
-    }
-    if s.lower() in sentinels:
-        return None
-
-    is_negative = False
-    # Accounting parentheses negative format: (1,234)
+    s = re.sub(r"[*†‡#^]", "", s).strip()
+    negative = False
     if s.startswith("(") and s.endswith(")"):
-        is_negative = True
+        negative = parens_negative
         s = s[1:-1].strip()
-    elif s.startswith("-"):
-        is_negative = True
+    s = re.sub(r"^(rs\.?|inr|₹)\s*", "", s, flags=re.I)
+    if s[:1] in "-−":
+        negative = True
         s = s[1:].strip()
-
-    # Strip currency prefixes (Rs., Rs, INR, ₹)
-    s = re.sub(r"^(rs\.?|inr|₹)\s*", "", s, flags=re.IGNORECASE).strip()
-
-    # Strip footnote markers (*, †, #, ^)
-    s = re.sub(r"[\*†#\^]", "", s).strip()
+    s = re.sub(r"^(rs\.?|inr|₹)\s*", "", s, flags=re.I)
+    s = re.sub(r"\s*/-$", "", s)
+    s = re.sub(r"\s*%$", "", s)
 
     multiplier = 1.0
-    # Check Indian units: Crore
-    if re.search(r"\b(crores?|crs?)\b", s, flags=re.IGNORECASE):
-        multiplier = 10000000.0
-        s = re.sub(r"\b(crores?|crs?)\b", "", s, flags=re.IGNORECASE).strip()
-    # Check Indian units: Lakh
-    elif re.search(r"\b(lakhs?|lacs?)\b", s, flags=re.IGNORECASE):
-        multiplier = 100000.0
-        s = re.sub(r"\b(lakhs?|lacs?)\b", "", s, flags=re.IGNORECASE).strip()
-    # Check thousands
-    elif re.search(r"\b(thousands?)\b", s, flags=re.IGNORECASE):
-        multiplier = 1000.0
-        s = re.sub(r"\b(thousands?)\b", "", s, flags=re.IGNORECASE).strip()
-
-    had_decimal = "." in s
+    for pattern, value in UNITS:
+        if pattern.search(s):
+            multiplier = value
+            s = pattern.sub("", s).strip()
+            break
     s = s.replace(",", "").strip()
-
-    try:
-        val = float(s)
-        val = val * multiplier
-        if is_negative:
-            val = -val
-
-        if multiplier != 1.0 or had_decimal:
-            return float(val)
-        return int(val)
-    except ValueError:
+    # \d also covers Devanagari and other Indian digits, which float() reads.
+    if not re.fullmatch(r"\d+(\.\d*)?|\.\d+", s):
         return None
+    value = float(s) * multiplier
+    if multiplier != 1.0:
+        value = round(value, 2)
+    if negative:
+        value = -value
+    return value if multiplier != 1.0 or "." in s else int(value)
 
+
+DATE_FORMATS = ("%Y-%m-%d", "%Y.%m.%d", "%Y/%m/%d", "%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y",
+                "%d-%m-%y", "%d/%m/%y", "%d.%m.%y", "%d-%b-%Y", "%d %b %Y", "%d-%B-%Y", "%d %B %Y", "%d-%b-%y")
+
+
+def parse_date(raw: Any) -> Optional[str]:
+    """Read a day-first date and return it as YYYY-MM-DD."""
+    if is_missing(raw):
+        return None
+    s = str(raw).strip()
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
+# --------------------------------------------------------------------------
+# Districts
+# --------------------------------------------------------------------------
 
 class LGDGazetteer:
-    """In-memory Local Government Directory (LGD) district gazetteer."""
+    """The district directory, indexed by name."""
+
+    _cached: Optional["LGDGazetteer"] = None
 
     def __init__(self, data: Dict[str, Any]):
         self.districts: List[Dict[str, Any]] = data.get("districts", [])
         self.states: Dict[str, Any] = data.get("states", {})
         self.metadata: Dict[str, Any] = data.get("_meta", {})
+        self.by_code = {d["district_code"]: d for d in self.districts}
+        self._names: Dict[str, List[Tuple[Dict[str, Any], str]]] = defaultdict(list)
+        for d in self.districts:
+            seen = {normalize_text(d["canonical_name"])}
+            self._names[normalize_text(d["canonical_name"])].append((d, "exact"))
+            for alias in d.get("aliases", []):
+                k = normalize_text(alias)
+                if k not in seen:
+                    seen.add(k)
+                    self._names[k].append((d, "alias"))
+        self._states: Dict[str, int] = {}
+        for code, info in self.states.items():
+            for name in [info["name"], *info.get("aliases", [])]:
+                self._states[normalize_text(name)] = int(code)
+        self._memo: Dict[Tuple[str, Optional[str]], LGDMatch] = {}
 
     @classmethod
-    def load(cls, path: Optional[Union[str, Path]] = None) -> LGDGazetteer:
-        """Load gazetteer from JSON file path."""
+    def load(cls, path: Optional[Union[str, Path]] = None) -> "LGDGazetteer":
         if path is None:
-            path = Path(__file__).parent / "data" / "lgd_districts.json"
-        p = Path(path)
-        if not p.exists():
-            raise FileNotFoundError(f"LGD Gazetteer file not found at {p}")
-        with open(p, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return cls(data)
+            if cls._cached is None:
+                cls._cached = cls._read(Path(__file__).parent / "data" / "lgd_districts.json")
+            return cls._cached
+        return cls._read(Path(path))
 
-    def _state_matches(self, dist: Dict[str, Any], state_hint: Optional[str]) -> bool:
-        """Check if a district candidate matches the provided state hint."""
-        if not state_hint:
-            return True
+    @classmethod
+    def _read(cls, path: Path) -> "LGDGazetteer":
+        if not path.exists():
+            raise FileNotFoundError(f"District directory not found at {path}")
+        return cls(json.loads(path.read_text(encoding="utf-8")))
 
-        norm_hint = normalize_text(state_hint)
-        dist_state = normalize_text(dist.get("state_name", ""))
+    def state_code(self, name: Optional[str]) -> Optional[int]:
+        """The code for a state name, short code or older name. None if unknown."""
+        k = normalize_text(name)
+        if not k:
+            return None
+        if k in self._states:
+            return self._states[k]
+        best = sorted(((fuzz.ratio(k, s), c) for s, c in self._states.items() if len(s) > 3), reverse=True)
+        return best[0][1] if best and best[0][0] >= 90 else None
 
-        if norm_hint == dist_state or norm_hint in dist_state or dist_state in norm_hint:
-            return True
+    def resolve(self, name: Optional[str], state_hint: Optional[str] = None) -> LGDMatch:
+        """Match one name. See the module docstring for the rules."""
+        memo_key = (str(name or ""), None if is_missing(state_hint) else str(state_hint))
+        if memo_key not in self._memo:
+            self._memo[memo_key] = self._resolve(*memo_key)
+        return self._memo[memo_key]
 
-        # Check state aliases in states table
-        for _sc_str, sinfo in self.states.items():
-            s_name = normalize_text(sinfo.get("name", ""))
-            if s_name == dist_state:
-                norm_aliases = [normalize_text(a) for a in sinfo.get("aliases", [])]
-                if norm_hint in norm_aliases:
-                    return True
+    # -- helpers
 
-        return False
+    @staticmethod
+    def _candidate(d: Dict[str, Any], score: float) -> Dict[str, Any]:
+        return {"district_code": d["district_code"], "name": d["canonical_name"],
+                "state": d["state_name"], "similarity": round(score)}
 
-    def resolve(self, name: str, state_hint: Optional[str] = None) -> LGDMatch:
-        """Resolve a raw district name to canonical LGD entity.
+    @staticmethod
+    def _matched(d: Dict[str, Any], method: str, score: float, reason: str) -> LGDMatch:
+        return LGDMatch(d["state_code"], d["district_code"], d["canonical_name"], method, score, d["state_name"],
+                        False, reason, "medium" if method == "fuzzy" else "high", MATCHED)
 
-        Matching order with safety guards:
-        1. Exact normalized name
-           - If 1 candidate matches state hint (or no state hint): high confidence, safe.
-           - If multiple candidates across states (e.g. Bilaspur in HP vs CG): NEVER guess, flag needs_review=True.
-        2. Alias table match
-           - Same safe disambiguation rules.
-        3. Deterministic fuzzy match (rapidfuzz, fixed cutoff)
-           - Score >= 90% with confirmed state hint: medium confidence, safe.
-           - Score 80-89% or missing state hint: low confidence, flag needs_review=True.
-        4. Unmatched (< 80%):
-           - Never guess, flag needs_review=True.
-        """
-        if not name:
-            return LGDMatch(None, None, None, "unmatched", 0.0, needs_review=True, review_reason="Empty district name", confidence_tier="none")
+    @staticmethod
+    def _open(reason: str, candidates: List[Dict[str, Any]]) -> LGDMatch:
+        return LGDMatch(None, None, None, "unmatched", 0.0, needs_review=True, review_reason=reason,
+                        verdict=REVIEW if candidates else REJECTED, candidates=candidates[:5])
 
-        norm_q = normalize_text(name)
-        if not norm_q:
-            return LGDMatch(None, None, None, "unmatched", 0.0, needs_review=True, review_reason="Blank district name after normalization", confidence_tier="none")
-
-        # 1. Exact canonical name match
-        exact_cands = [
-            d for d in self.districts
-            if normalize_text(d["canonical_name"]) == norm_q
-        ]
-        if exact_cands:
-            if len(exact_cands) == 1:
-                d = exact_cands[0]
-                if self._state_matches(d, state_hint) or state_hint is None:
-                    return LGDMatch(
-                        d["state_code"],
-                        d["district_code"],
-                        d["canonical_name"],
-                        "exact",
-                        1.0,
-                        d.get("state_name"),
-                        needs_review=False,
-                        review_reason=None,
-                        confidence_tier="high",
-                    )
-                # If state_hint provided doesn't match this exact candidate, don't abort immediately.
-                # It might be an alias for a district in the hinted state (e.g. Bijapur in Karnataka -> Vijayapura).
-            else:
-                # Multiple same-named districts in different states (e.g. Bilaspur in HP vs CG)
-                if state_hint:
-                    hinted = [d for d in exact_cands if self._state_matches(d, state_hint)]
-                    if len(hinted) == 1:
-                        d = hinted[0]
-                        return LGDMatch(
-                            d["state_code"],
-                            d["district_code"],
-                            d["canonical_name"],
-                            "exact",
-                            1.0,
-                            d.get("state_name"),
-                            needs_review=False,
-                            review_reason=None,
-                            confidence_tier="high",
-                        )
-                states_found = ", ".join(d.get("state_name", "Unknown") for d in exact_cands)
-                return LGDMatch(
-                    None,
-                    None,
-                    None,
-                    "unmatched",
-                    0.0,
-                    needs_review=True,
-                    review_reason=f"Ambiguous: District '{name}' exists in multiple states ({states_found}). State hint required.",
-                    confidence_tier="none",
-                )
-
-        # 2. Alias match
-        alias_cands = []
+    def _closest(self, k: str, state: Optional[int]) -> List[Tuple[float, Dict[str, Any], str]]:
+        scored = []
         for d in self.districts:
-            norm_aliases = [normalize_text(a) for a in d.get("aliases", [])]
-            if norm_q in norm_aliases:
-                alias_cands.append(d)
+            if state is not None and d["state_code"] != state:
+                continue
+            names = [normalize_text(n) for n in [d["canonical_name"], *d.get("aliases", [])]]
+            score, name = max((max(fuzz.ratio(k, n), fuzz.token_sort_ratio(k, n)), n) for n in names)
+            scored.append((score, d, name))
+        scored.sort(key=lambda t: -t[0])
+        return scored
 
-        if alias_cands:
-            if state_hint:
-                hinted = [d for d in alias_cands if self._state_matches(d, state_hint)]
-                if len(hinted) == 1:
-                    d = hinted[0]
-                    return LGDMatch(
-                        d["state_code"],
-                        d["district_code"],
-                        d["canonical_name"],
-                        "alias",
-                        1.0,
-                        d.get("state_name"),
-                        needs_review=False,
-                        review_reason=None,
-                        confidence_tier="high",
-                    )
-            elif len(alias_cands) == 1:
-                d = alias_cands[0]
-                return LGDMatch(
-                    d["state_code"],
-                    d["district_code"],
-                    d["canonical_name"],
-                    "alias",
-                    1.0,
-                    d.get("state_name"),
-                    needs_review=False,
-                    review_reason=None,
-                    confidence_tier="high",
-                )
+    @staticmethod
+    def _shares_name(k: str, d: Dict[str, Any]) -> bool:
+        """True for "Kanpur" and Kanpur Nagar, or "Warangal Rural" and Warangal."""
+        a = {w for w in k.split() if len(w) > 2} - TELLING_WORDS
+        b = {w for w in normalize_text(d["canonical_name"]).split() if len(w) > 2} - TELLING_WORDS
+        return bool(a and b) and (a <= b or b <= a)
 
-            states_found = ", ".join(d.get("state_name", "Unknown") for d in alias_cands)
-            return LGDMatch(
-                None,
-                None,
-                None,
-                "unmatched",
-                0.0,
-                needs_review=True,
-                review_reason=f"Ambiguous alias '{name}' matches districts in multiple states ({states_found}). State hint required.",
-                confidence_tier="none",
-            )
+    def _resolve(self, name: str, state_hint: Optional[str]) -> LGDMatch:
+        name = name.strip()
+        k = normalize_text(name)
+        if is_missing(name) or not k:
+            return self._open("The district cell is empty.", [])
+        if re.fullmatch(r"(grand |sub |state |district )?totals?( .*)?|all india|india|all districts", k):
+            return self._open(f"“{name}” is a total or a whole area, not a district.", [])
+        state = self.state_code(state_hint)
+        state_name = next((i["name"] for c, i in self.states.items() if int(c) == state), None)
 
-        # If exact match candidate existed but didn't match the state hint, report it now
-        if exact_cands and len(exact_cands) == 1 and state_hint:
-            d = exact_cands[0]
-            return LGDMatch(
-                None,
-                None,
-                None,
-                "unmatched",
-                0.0,
-                state_name=d.get("state_name"),
-                needs_review=True,
-                review_reason=f"District '{name}' belongs to {d.get('state_name')} (does not match state hint '{state_hint}')",
-                confidence_tier="none",
-            )
+        # "Pune District" and "Dist. Pune" are the same name.
+        trimmed = re.sub(r"^(dist|district)\s+|\s+(dist|district)$", "", k)
+        hits = self._names.get(k) or self._names.get(trimmed) or []
+        k = k if self._names.get(k) else trimmed
 
-        # 3. Deterministic Fuzzy Match
-        pool = self.districts
-        if state_hint:
-            hinted_pool = [d for d in self.districts if self._state_matches(d, state_hint)]
-            if hinted_pool:
-                pool = hinted_pool
+        here = [h for h in hits if state is None or h[0]["state_code"] == state]
+        if len(here) == 1:
+            d, method = here[0]
+            why = f"“{name}” is the official name." if method == "exact" else \
+                f"“{name}” is an older name or spelling of {d['canonical_name']}."
+            why += f" It’s the only one in {state_name}." if state else " No other district in India uses it."
+            return self._matched(d, method, 1.0, why)
+        if len(here) > 1:
+            places = " and ".join(sorted({d["state_name"] for d, _ in here}))
+            what = f"The state “{state_hint}” isn’t recognised, and" if state_hint else "No state was given, and"
+            return self._open(f"Ambiguous: {what} “{name}” could be a district in {places}. State hint required.",
+                              [self._candidate(d, 100) for d, _ in here])
+        if hits:
+            places = " and ".join(sorted({d["state_name"] for d, _ in hits}))
+            return self._open(f"“{name}” is a district in {places}, but the state given is {state_name}.",
+                              [self._candidate(d, 100) for d, _ in hits])
 
-        best_dist = None
-        best_score = 0.0
-        for d in pool:
-            s_can = fuzz.token_sort_ratio(norm_q, normalize_text(d["canonical_name"]))
-            scores = [s_can]
-            for a in d.get("aliases", []):
-                scores.append(fuzz.token_sort_ratio(norm_q, normalize_text(a)))
-            max_s = max(scores)
-            if max_s > best_score:
-                best_score = max_s
-                best_dist = d
+        # "Khandwa (East Nimar)": accept it when both halves name the same district.
+        halves = re.fullmatch(r"\s*(.+?)\s*\((.+?)\)\s*", name)
+        if halves and state is not None:
+            found = [{h[0]["district_code"] for h in self._names.get(normalize_text(p), [])
+                      if h[0]["state_code"] == state} for p in halves.groups()]
+            if len(found[0]) == 1 and found[0] == found[1]:
+                d = self.by_code[found[0].pop()]
+                return self._matched(d, "alias", 1.0, f"Both names in “{name}” belong to {d['canonical_name']}, {state_name}.")
 
-        # Fixed deterministic threshold: 80.0
-        if best_dist and best_score >= 80.0:
-            score_float = round(best_score / 100.0, 3)
-            # High-confidence fuzzy match with confirmed state hint
-            if best_score >= 90.0 and state_hint and self._state_matches(best_dist, state_hint):
-                needs_review = False
-                reason = None
-                tier = "medium"
-            else:
-                needs_review = True
-                reason = f"Fuzzy match '{name}' -> '{best_dist['canonical_name']}' ({best_score:.0f}% confidence). Verification suggested."
-                tier = "low"
+        ranked = self._closest(k, state)
+        if not ranked or ranked[0][0] < ACCEPT:
+            sharing = [(s, d) for s, d, _ in ranked if self._shares_name(k, d)]
+            if sharing:
+                listed = " or ".join(d["canonical_name"] for _, d in sharing[:3])
+                return self._open(f"“{name}” isn’t a current district. It could refer to {listed}. Verification needed.",
+                                  [self._candidate(d, s) for s, d in sharing])
+        close = [(s, d, n) for s, d, n in ranked if s >= SUGGEST]
+        if not close:
+            where = f" in {state_name}" if state else ""
+            nearest = f" The closest is {ranked[0][1]['canonical_name']}, at {ranked[0][0]:.0f}% similar." if ranked else ""
+            return self._open(f"No matching district{where}.{nearest}", [])
 
-            return LGDMatch(
-                best_dist["state_code"],
-                best_dist["district_code"],
-                best_dist["canonical_name"],
-                "fuzzy",
-                score_float,
-                best_dist.get("state_name"),
-                needs_review=needs_review,
-                review_reason=reason,
-                confidence_tier=tier,
-            )
+        score, d, matched_name = close[0]
+        candidates = [self._candidate(c, s) for s, c, _ in close]
+        rival = close[1] if len(close) > 1 else None
+        differs = (set(k.split()) ^ set(matched_name.split())) & TELLING_WORDS
+        text = f"“{name}” is {score:.0f}% similar to {d['canonical_name']}"
+        if state is None:
+            return self._open(f"{text}, but there’s no state to confirm it. Verification needed.", candidates)
+        if differs:
+            return self._open(f"{text}, but “{'”, “'.join(sorted(differs))}” can mean a different district. "
+                              "Verification needed.", candidates)
+        if score < ACCEPT:
+            return self._open(f"{text}. That’s below the {ACCEPT:.0f}% needed to accept it. Verification needed.", candidates)
+        if rival and score - rival[0] < MARGIN:
+            return self._open(f"{text}, and {rival[0]:.0f}% similar to {rival[1]['canonical_name']}. "
+                              "Verification needed.", candidates)
+        return self._matched(d, "fuzzy", round(score / 100, 3),
+                             f"{text} in {state_name}, and no other district there is close.")
 
-        best_cand_name = best_dist["canonical_name"] if best_dist else "none"
-        return LGDMatch(
-            None,
-            None,
-            None,
-            "unmatched",
-            0.0,
-            needs_review=True,
-            review_reason=f"No matching district in LGD gazetteer (closest: '{best_cand_name}' at {best_score:.0f}%)",
-            confidence_tier="none",
-        )
+
+def _words(column: str) -> List[str]:
+    return re.sub(r"[^a-z0-9%]+", " ", column.lower()).split()
 
 
 def _detect_district_and_state_cols(columns: List[str]) -> Tuple[Optional[str], Optional[str]]:
-    """Detect candidate district and state column names from table columns."""
-    dist_col: Optional[str] = None
-    state_col: Optional[str] = None
+    """Find the district and state name columns by whole words, not substrings."""
 
-    for col in columns:
-        col_lower = col.lower()
-        if dist_col is None and any(term in col_lower for term in ("district", "dist_name", "district_name", "dist")):
-            dist_col = col
-        if state_col is None and any(term in col_lower for term in ("state", "st_name", "state_name", "state/ut")):
-            # Don't pick if it refers to status or statistics or station
-            bad_terms = ("status", "statistic", "stats", "statement", "station")
-            words = col_lower.replace("-", " ").replace("_", " ").split()
-            if not any(bad in words for bad in bad_terms):
-                state_col = col
+    def pick(wanted: set, avoid: set) -> Optional[str]:
+        hits = [c for c in columns if wanted & set(_words(c))]
+        named = [c for c in hits if not avoid & set(_words(c))]
+        return min(named, key=lambda c: len(_words(c))) if named else None
 
-    return dist_col, state_col
+    ids = {"code", "id", "lgd", "count", "number", "no", "total", "sl", "level", "share"}
+    return pick({"district", "districts", "dist", "dtname"}, ids | {"sub"}), \
+        pick({"state", "states", "st", "ut", "stname"}, ids | {"status"})
+
+
+PERCENT = {"%", "pct", "percent", "percentage", "rate"}
+
+
+def _is_percent(column: str) -> bool:
+    return bool(PERCENT & set(_words(column))) or "%" in column or "per cent" in column.lower()
+
+
+def _header_unit(column: str) -> Optional[str]:
+    m = re.search(r"\b(lakhs?|lacs?|crores?|thousands?)\b", column, re.I)
+    return m.group(1).lower() if m else None
+
+
+def _convert(column: str, raw: List[Any], parse, target: str) -> Tuple[List[Any], ColumnConversionStats]:
+    values, examples, unreadable, done, seen = [], [], [], 0, set()
+    for i, v in enumerate(raw):
+        out = parse(v)
+        values.append(out)
+        if out is None:
+            if not is_missing(v) and len(unreadable) < 20:
+                unreadable.append({"row": i + 1, "value": str(v)})
+            continue
+        done += 1
+        before = str(v).strip()
+        shape = re.sub(r"\d+", "0", before)
+        if before != str(out) and shape not in seen and len(examples) < 6:
+            seen.add(shape)
+            examples.append({"row": i + 1, "before": before, "after": out})
+    lost = sum(1 for v, out in zip(raw, values) if out is None and not is_missing(v))
+    return values, ColumnConversionStats("string", target, done, lost, len(raw),
+                                         [v for v in values if v is not None][:3], examples, unreadable)
 
 
 def normalize(
@@ -494,191 +460,103 @@ def normalize(
     header_row_index: Optional[int] = None,
     preamble_rows_stripped: Optional[int] = None,
 ) -> Tuple[pa.Table, NormalizationReport]:
-    """Execute Bharat normalization over a PyArrow Table.
-
-    1. Parses Indian numerals (Lakhs, Crores, Indian commas) into int64 / float64.
-    2. Performs LGD district resolution and appends 5 canonical LGD metadata columns.
-    3. Produces a detailed NormalizationReport with timing and conversion metrics.
-    """
-    total_start = time.perf_counter()
-    if gazetteer is None:
-        gazetteer = LGDGazetteer.load()
-
+    """Type the columns, match the districts and report on both."""
+    started = time.perf_counter()
+    gazetteer = gazetteer or LGDGazetteer.load()
     notes: List[str] = []
-    columns_converted: Dict[str, ColumnConversionStats] = {}
-    timings_ms: Dict[str, float] = {}
-
-    total_rows = len(table)
+    rows = len(table)
     dist_col, state_col = _detect_district_and_state_cols(table.column_names)
 
-    # 1. District Entity Resolution
-    t_lgd_start = time.perf_counter()
-    matched_exact = 0
-    matched_alias = 0
-    matched_fuzzy = 0
-    unmatched_count = 0
-    unmatched_names_set = set()
-
-    lgd_state_codes: List[Optional[int]] = []
-    lgd_district_codes: List[Optional[int]] = []
-    lgd_district_names: List[Optional[str]] = []
-    lgd_match_methods: List[str] = []
-    lgd_match_scores: List[float] = []
-    lgd_needs_reviews: List[bool] = []
-    lgd_review_reasons: List[Optional[str]] = []
-    lgd_confidence_tiers: List[str] = []
-    needs_review_count = 0
-    safe_matches_count = 0
-
+    # Districts
+    matches: List[LGDMatch] = []
     if dist_col is not None:
-        dist_vals = table[dist_col].to_pylist()
-        state_vals = table[state_col].to_pylist() if state_col is not None else [None] * total_rows
-
-        for d_raw, s_raw in zip(dist_vals, state_vals):
-            match = gazetteer.resolve(str(d_raw) if d_raw is not None else "", str(s_raw) if s_raw is not None else None)
-            lgd_state_codes.append(match.state_code)
-            lgd_district_codes.append(match.district_code)
-            lgd_district_names.append(match.canonical_name)
-            lgd_match_methods.append(match.method)
-            lgd_match_scores.append(match.score)
-            lgd_needs_reviews.append(match.needs_review)
-            lgd_review_reasons.append(match.review_reason)
-            lgd_confidence_tiers.append(match.confidence_tier)
-
-            if match.needs_review:
-                needs_review_count += 1
-            else:
-                safe_matches_count += 1
-
-            if match.method == "exact":
-                matched_exact += 1
-            elif match.method == "alias":
-                matched_alias += 1
-            elif match.method == "fuzzy":
-                matched_fuzzy += 1
-            else:
-                unmatched_count += 1
-                if d_raw:
-                    unmatched_names_set.add(str(d_raw).strip())
-
-        total_districts = len(dist_vals)
-        notes.append(
-            f"LGD district matching resolved {matched_exact + matched_alias + matched_fuzzy}/{total_districts} "
-            f"districts ({matched_exact} exact, {matched_alias} alias, {matched_fuzzy} fuzzy, {unmatched_count} unmatched, {needs_review_count} flagged for review)"
-        )
-    else:
-        total_districts = 0
-
-    t_lgd_end = time.perf_counter()
-    timings_ms["lgd_resolution_ms"] = round((t_lgd_end - t_lgd_start) * 1000.0, 2)
-
-    district_stats = DistrictMatchStats(
-        total_districts=total_districts,
-        matched_exact=matched_exact,
-        matched_alias=matched_alias,
-        matched_fuzzy=matched_fuzzy,
-        unmatched=unmatched_count,
-        needs_review=needs_review_count,
-        safe_matches=safe_matches_count,
-        unmatched_names=sorted(list(unmatched_names_set))[:50],
+        states = table[state_col].to_pylist() if state_col else [None] * rows
+        matches = [gazetteer.resolve(d, s) for d, s in zip(table[dist_col].to_pylist(), states)]
+    by_method = {m: sum(x.method == m for x in matches) for m in ("exact", "alias", "fuzzy", "unmatched")}
+    review = sum(m.verdict == REVIEW for m in matches)
+    rejected = sum(m.verdict == REJECTED for m in matches)
+    stats = DistrictMatchStats(
+        len(matches), by_method["exact"], by_method["alias"], by_method["fuzzy"], by_method["unmatched"],
+        needs_review=review, rejected=rejected, safe_matches=len(matches) - review - rejected,
+        unmatched_names=sorted({str(d).strip() for d, m in zip(table[dist_col].to_pylist(), matches)
+                                if m.verdict != MATCHED and d})[:50] if dist_col else [],
     )
+    if dist_col is None:
+        notes.append("No district column was found, so no districts were matched.")
+    elif state_col is None:
+        notes.append("There’s no state column, so names used in more than one state go to review.")
+    districts_done = time.perf_counter()
 
-    # 2. Indian Numeral Parsing & Column Typing
-    t_num_start = time.perf_counter()
-    new_arrays: List[pa.Array] = []
-    new_names: List[str] = []
-
-    for col_name in table.column_names:
-        # Don't convert state, district, or explicit text identifiers to numeric
-        is_protected_text = col_name in (dist_col, state_col) or any(
-            term in col_name.lower() for term in ("status", "name", "desc", "type", "title", "code", "date")
-        )
-
-        col_array = table[col_name]
-        raw_vals = col_array.to_pylist()
-        non_null_vals = [v for v in raw_vals if v is not None and str(v).strip() != ""]
-
-        if is_protected_text or not non_null_vals:
-            new_arrays.append(col_array)
-            new_names.append(col_name)
+    # Values
+    arrays: List[pa.Array] = []
+    converted: Dict[str, ColumnConversionStats] = {}
+    text_words = {"status", "name", "desc", "description", "type", "title", "code", "id", "phone", "mobile", "pin",
+                  "pincode", "url", "source", "remarks", "flag", "sha256"}
+    for col in table.column_names:
+        raw = table[col].to_pylist()
+        present = [v for v in raw if not is_missing(v)]
+        words = set(_words(col))
+        if col in (dist_col, state_col) or not present:
+            arrays.append(table[col].combine_chunks() if isinstance(table[col], pa.ChunkedArray) else table[col])
             continue
 
-        # Try parsing non-null values
-        parsed_results = [parse_indian_number(v) for v in raw_vals]
-        non_null_parsed = [parse_indian_number(v) for v in non_null_vals]
-        valid_parsed = [v for v in non_null_parsed if v is not None]
+        if words & {"date", "dated"}:
+            month_first = any(re.fullmatch(r"\d{1,2}[-/.](1[3-9]|2\d|3[01])[-/.]\d{2,4}", str(v).strip()) for v in present)
+            if month_first:
+                notes.append(f"“{col}” mixes day-first and month-first dates, so it was left as text.")
+            elif sum(parse_date(v) is not None for v in present) >= 0.8 * len(present):
+                values, stat = _convert(col, raw, parse_date, "date (ISO 8601)")
+                stat.note = "Dates were read day first, as is usual in India."
+                arrays.append(pa.array(values, pa.string()))
+                converted[col] = stat
+                continue
+        elif not words & text_words:
+            percent = _is_percent(col)
+            values, stat = _convert(col, raw, lambda v, p=percent: parse_indian_number(v, not p), "")
+            good = sum(v is not None for v in values)
+            if good >= 0.8 * len(present):
+                kind = pa.float64() if any(isinstance(v, float) for v in values) else pa.int64()
+                if kind == pa.int64() and any(v is not None and abs(v) > 9e18 for v in values):
+                    kind = pa.float64()
+                stat.target_type = str(kind)
+                if percent and any(str(v).strip().startswith("(") for v in present):
+                    stat.note = "Brackets in a percentage column mark a small sample, so these stay positive."
+                elif _header_unit(col) and not any(p.search(str(v)) for v in present for p, _ in UNITS):
+                    stat.note = f"The header says {_header_unit(col)}. The numbers were left in that unit."
+                arrays.append(pa.array(values, kind))
+                converted[col] = stat
+                continue
+        arrays.append(table[col].combine_chunks() if isinstance(table[col], pa.ChunkedArray) else table[col])
 
-        parse_ratio = len(valid_parsed) / len(non_null_vals)
-
-        # Threshold: >=80% of non-null values must parse as numeric
-        if parse_ratio >= 0.80:
-            has_float = any(isinstance(v, float) for v in valid_parsed)
-            target_type = pa.float64() if has_float else pa.int64()
-            typed_array = pa.array(parsed_results, type=target_type)
-
-            new_arrays.append(typed_array)
-            new_names.append(col_name)
-
-            converted_count = len(valid_parsed)
-            nulled_count = len(non_null_vals) - converted_count
-            columns_converted[col_name] = ColumnConversionStats(
-                original_type="string",
-                target_type=str(target_type),
-                converted_count=converted_count,
-                nulled_count=nulled_count,
-                total_count=total_rows,
-                sample_values=valid_parsed[:3],
-            )
-            notes.append(
-                f"Converted '{col_name}' to {target_type} ({converted_count} parsed, {nulled_count} nulled)"
-            )
-        else:
-            new_arrays.append(col_array)
-            new_names.append(col_name)
-
-    t_num_end = time.perf_counter()
-    timings_ms["numeral_parsing_ms"] = round((t_num_end - t_num_start) * 1000.0, 2)
-
-    # 3. Append LGD metadata columns if district column was processed
+    names = list(table.column_names)
     if dist_col is not None:
-        new_arrays.append(pa.array(lgd_state_codes, type=pa.int32()))
-        new_names.append("lgd_state_code")
+        extra = [
+            ("lgd_verdict", pa.string(), [m.verdict for m in matches]),
+            ("lgd_state_code", pa.int32(), [m.state_code for m in matches]),
+            ("lgd_district_code", pa.int32(), [m.district_code for m in matches]),
+            ("lgd_district_name", pa.string(), [m.canonical_name for m in matches]),
+            ("lgd_match_method", pa.string(), [m.method for m in matches]),
+            ("lgd_match_score", pa.float64(), [m.score for m in matches]),
+            ("lgd_confidence_tier", pa.string(), [m.confidence_tier for m in matches]),
+            ("lgd_needs_review", pa.bool_(), [m.needs_review for m in matches]),
+            ("lgd_reason", pa.string(), [m.review_reason for m in matches]),
+            ("lgd_candidates", pa.string(), [
+                "; ".join(f"{c['name']}, {c['state']} ({c['district_code']})" for c in m.candidates) or None
+                for m in matches]),
+        ]
+        for name, kind, values in extra:
+            if name not in names:
+                names.append(name)
+                arrays.append(pa.array(values, kind))
 
-        new_arrays.append(pa.array(lgd_district_codes, type=pa.int32()))
-        new_names.append("lgd_district_code")
-
-        new_arrays.append(pa.array(lgd_district_names, type=pa.string()))
-        new_names.append("lgd_district_name")
-
-        new_arrays.append(pa.array(lgd_match_methods, type=pa.string()))
-        new_names.append("lgd_match_method")
-
-        new_arrays.append(pa.array(lgd_match_scores, type=pa.float64()))
-        new_names.append("lgd_match_score")
-
-        new_arrays.append(pa.array(lgd_needs_reviews, type=pa.bool_()))
-        new_names.append("lgd_needs_review")
-
-        new_arrays.append(pa.array(lgd_review_reasons, type=pa.string()))
-        new_names.append("lgd_review_reason")
-
-        new_arrays.append(pa.array(lgd_confidence_tiers, type=pa.string()))
-        new_names.append("lgd_confidence_tier")
-
-    normalized_table = pa.Table.from_arrays(new_arrays, names=new_names)
-
-    total_end = time.perf_counter()
-    timings_ms["total_normalization_ms"] = round((total_end - total_start) * 1000.0, 2)
-
+    done = time.perf_counter()
     report = NormalizationReport(
-        columns_converted=columns_converted,
-        district_stats=district_stats,
-        timings_ms=timings_ms,
-        total_rows=total_rows,
-        encoding=encoding,
-        header_row_index=header_row_index,
-        preamble_rows_stripped=preamble_rows_stripped,
-        notes=notes,
+        converted, stats,
+        {
+            "lgd_resolution_ms": round((districts_done - started) * 1000, 2),
+            "numeral_parsing_ms": round((done - districts_done) * 1000, 2),
+            "total_normalization_ms": round((done - started) * 1000, 2),
+        },
+        rows, encoding, header_row_index, preamble_rows_stripped, notes, dist_col, state_col,
     )
-
-    return normalized_table, report
+    return pa.Table.from_arrays(arrays, names=names), report

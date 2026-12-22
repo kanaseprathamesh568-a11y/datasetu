@@ -1,404 +1,206 @@
-"""Smart Sniffer module for DataSetu.
+"""Read a messy CSV, TSV or Excel file into a clean all-text table.
 
-What this module does:
-1. Ingests messy tabular data from local files (.csv, .tsv, .xlsx) or HTTP(S) URLs.
-2. Detects character encoding (UTF-8, UTF-8-BOM, CP1252 / Windows-1252, Latin-1) using chardet.
-3. Identifies and strips non-tabular title preambles (ministry titles, notes, comment banners).
-4. Detects and repairs 2-row merged headers (forward-fills blank/merged parent cells and combines
-   them with sub-headers).
-5. Unrolls Excel merged cell ranges so every cell has its correct parent header text.
-6. Loads the cleaned tabular data into an in-memory DuckDB table with `all_varchar=true` and
-   produces a clean PyArrow Table for downstream normalization.
-
-Why it exists:
-Indian public data portals (data.gov.in, state portals, PFMS) contain thousands of files with
-decorative preamble rows, merged headers, and Windows CP1252 character encodings (e.g. en-dash \x96).
-Standard parsers (pandas.read_csv, standard duckdb) fail on these files or garble the columns.
-
-How it connects to other modules:
-- Takes a raw file path or URL.
-- Returns a `SniffResult` containing the `pyarrow.Table` (all VARCHAR columns), cleaned CSV path,
-  and metadata (encoding, delimiter, preamble rows stripped, header fixing status).
-- The `SniffResult.table` is passed directly to `normalizer.normalize()` for Indian numeral parsing
-  and LGD district entity resolution.
+Works out the encoding and delimiter, drops banner rows above the header, joins
+two-row headers and fills merged Excel cells. Every value stays text here, so
+that ``normalizer.normalize`` can report exactly what it changes.
 """
 
 from __future__ import annotations
 
 import csv
 import io
-import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List, Optional, Tuple, Union
 
-import chardet
-import duckdb
 import httpx
 import openpyxl
 import pyarrow as pa
 
+EXCEL = (".xlsx", ".xlsm", ".xltx")
+
 
 @dataclass
 class SniffResult:
-    """Detailed result of the sniffing and ingestion stage."""
-
     table: pa.Table
-    cleaned_path: Path
-    cleaned_text: Optional[str]
     encoding: str
     delimiter: str
     header_row_index: int
     preamble_rows_stripped: int
     merged_header_fixed: bool
     columns: List[str]
+    preamble: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
     etag: Optional[str] = None
     last_modified: Optional[str] = None
 
 
-def detect_encoding(raw_bytes: bytes) -> Tuple[str, float]:
-    """Detect text encoding from raw bytes, handling BOMs and legacy Indian portal encodings."""
-    # Check byte-order marks first
-    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+def detect_encoding(raw: bytes) -> Tuple[str, float]:
+    """Return the encoding and how sure we are.
+
+    Text that decodes as UTF-8 is UTF-8: other encodings almost never do by
+    chance. What's left on Indian portals is Windows-1252 from old Excel exports.
+    """
+    if raw.startswith(b"\xef\xbb\xbf"):
         return "utf-8-sig", 1.0
-    if raw_bytes.startswith(b"\xff\xfe"):
-        return "utf-16-le", 1.0
-    if raw_bytes.startswith(b"\xfe\xff"):
-        return "utf-16-be", 1.0
-
-    # Inspect up to first 128KB with chardet
-    sample = raw_bytes[:131072]
-    detected = chardet.detect(sample)
-    enc = (detected.get("encoding") or "utf-8").lower()
-    conf = float(detected.get("confidence") or 0.0)
-
-    # Common portal mapping: windows-1252 / iso-8859-1 often contains CP1252 chars (e.g. \x96 en-dash)
-    if enc in ("windows-1252", "iso-8859-1", "iso-8859-2", "latin-1", "ascii"):
-        return "cp1252", max(conf, 0.85)
-
-    return enc, conf
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16", 1.0
+    try:
+        raw.decode("utf-8")
+        return "utf-8", 1.0
+    except UnicodeDecodeError:
+        return "cp1252", 0.9
 
 
 def detect_delimiter(sample_lines: List[str]) -> str:
-    """Detect delimiter (comma, tab, semicolon, pipe) using frequency and consistency."""
-    candidates = [",", "\t", ";", "|"]
-    non_empty = [line.strip() for line in sample_lines if line.strip()][:30]
-    if not non_empty:
-        return ","
-
-    # Try csv.Sniffer first
-    try:
-        sample_text = "\n".join(non_empty)
-        sniffed = csv.Sniffer().sniff(sample_text, delimiters=",\t;|")
-        if sniffed.delimiter in candidates:
-            return sniffed.delimiter
-    except Exception:
-        pass
-
-    # Fallback to consistency scoring
-    best_delim = ","
-    best_score = -1.0
-    for delim in candidates:
-        counts = [line.count(delim) for line in non_empty]
-        avg = sum(counts) / len(counts)
-        if avg > 0:
-            variance = sum((c - avg) ** 2 for c in counts) / len(counts)
-            # Higher average count and lower variance gives highest score
-            score = avg / (1.0 + variance)
-            if score > best_score:
-                best_score = score
-                best_delim = delim
-
-    return best_delim
+    """Pick the delimiter that splits the most lines into the same number of cells."""
+    lines = [line for line in sample_lines if line.strip()][:40]
+    best, best_score = ",", 0.0
+    for delim in (",", "\t", ";", "|"):
+        counts = [len(row) for row in csv.reader(lines, delimiter=delim) if row]
+        wide = [c for c in counts if c > 1]
+        if not wide:
+            continue
+        common = max(set(wide), key=wide.count)
+        score = wide.count(common) / len(counts) + min(common, 20) / 1000
+        if score > best_score:
+            best, best_score = delim, score
+    return best
 
 
-def _is_preamble_row(row: List[str], max_cols: int) -> bool:
-    """Check if a row is a non-tabular preamble row (banner, title, comment, or blank)."""
-    non_empty = [c.strip() for c in row if c.strip()]
-    if not non_empty:
+def _is_preamble_row(row: List[str], width: int, usual: int) -> bool:
+    if len(row) <= usual / 2:
+        return True  # "Spending by district, 2024-25" splits at its comma
+    cells = [c.strip() for c in row if c.strip()]
+    if not cells or cells[0].startswith(("#", "//", "/*", "===", "---")):
         return True
-
-    first_val = non_empty[0]
-    # Check comment indicators
-    if first_val.startswith(("#", "//", "--", "/*")):
-        return True
-
-    # Check if this row is a banner spanning merged columns (e.g. identical value repeated)
-    if len(set(non_empty)) == 1 and len(row) > 1 and len(first_val) > 10:
-        return True
-
-    # Check if it has only 1 non-empty cell while the table has 3 or more columns
-    if len(non_empty) <= 1 and max_cols >= 3:
-        return True
-
-    return False
+    if len(set(cells)) == 1 and len(row) > 1 and len(cells[0]) > 10:
+        return True  # a title spread across merged cells
+    return len(cells) == 1 and width >= 3
 
 
-def _combine_headers(parent_row: List[str], child_row: List[str]) -> List[str]:
-    """Combine 2-row merged headers by forward-filling parents and pairing with child headers."""
-    # Forward-fill parent row
-    ff_parent: List[str] = []
-    last_val = ""
-    for cell in parent_row:
-        val = cell.strip()
-        if val:
-            last_val = val
-        ff_parent.append(last_val)
-
-    # Pad child row to match length
-    padded_child = child_row + [""] * (len(ff_parent) - len(child_row))
-
-    combined: List[str] = []
-    for parent, child in zip(ff_parent, padded_child):
-        p = parent.strip()
-        c = child.strip()
-
-        if not p and not c:
-            combined.append("column")
-        elif not p:
-            combined.append(c)
-        elif not c:
-            combined.append(p)
-        elif p.lower() == c.lower():
-            combined.append(c)
-        elif p.lower() in c.lower():
-            combined.append(c)
-        elif c.lower() in p.lower():
-            combined.append(p)
-        else:
-            combined.append(f"{p} - {c}")
-
-    # Ensure uniqueness
+def _unique(headers: List[str]) -> List[str]:
     seen: dict[str, int] = {}
-    unique_headers: List[str] = []
-    for h in combined:
-        base = h or "col"
-        if base in seen:
-            seen[base] += 1
-            unique_headers.append(f"{base}_{seen[base]}")
+    out = []
+    for i, h in enumerate(headers):
+        name = h.strip() or f"column_{i + 1}"
+        seen[name] = seen.get(name, 0) + 1
+        out.append(name if seen[name] == 1 else f"{name}_{seen[name]}")
+    return out
+
+
+def _combine_headers(parents: List[str], children: List[str]) -> List[str]:
+    """Join "Financial Overview" over "Total Expenditure" into one name."""
+    width = max(len(parents), len(children))
+    parents = parents + [""] * (width - len(parents))
+    children = children + [""] * (width - len(children))
+    out, last = [], ""
+    for p, c in zip(parents, children):
+        p, c = p.strip(), c.strip()
+        last = p or last
+        if not c or c.lower() == last.lower() or c.lower() in last.lower():
+            out.append(last or c)
+        elif not last or last.lower() in c.lower():
+            out.append(c)
         else:
-            seen[base] = 0
-            unique_headers.append(base)
-
-    return unique_headers
+            out.append(f"{last} - {c}")
+    return _unique(out)
 
 
-def _read_xlsx(raw_bytes: bytes) -> Tuple[List[List[str]], List[str]]:
-    """Parse an XLSX spreadsheet, resolving merged cell spans into uniform rows."""
-    notes: List[str] = []
-    wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
+def _read_xlsx(raw: bytes) -> Tuple[List[List[str]], List[str]]:
+    wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
     ws = wb.active
     if ws is None:
-        raise ValueError("XLSX workbook has no active sheet")
-
-    # Map merged cells to their top-left value
-    merged_map: dict[Tuple[int, int], Any] = {}
-    merged_count = len(ws.merged_cells.ranges)
-    if merged_count > 0:
-        notes.append(f"Unrolled {merged_count} merged cell ranges in Excel sheet '{ws.title}'")
-
-    for rng in list(ws.merged_cells.ranges):
-        top_val = ws.cell(row=rng.min_row, column=rng.min_col).value
+        raise ValueError("The workbook has no sheets.")
+    merged: dict[Tuple[int, int], Any] = {}
+    for rng in ws.merged_cells.ranges:
+        top = ws.cell(row=rng.min_row, column=rng.min_col).value
         for r in range(rng.min_row, rng.max_row + 1):
             for c in range(rng.min_col, rng.max_col + 1):
-                merged_map[(r, c)] = top_val
-
-    rows: List[List[str]] = []
-    for r_idx, row in enumerate(ws.iter_rows(), start=1):
-        row_vals: List[str] = []
-        for c_idx, cell in enumerate(row, start=1):
-            val = merged_map.get((r_idx, c_idx), cell.value)
-            row_vals.append("" if val is None else str(val).strip())
-        rows.append(row_vals)
-
+                merged[(r, c)] = top
+    rows = []
+    for r, row in enumerate(ws.iter_rows(), start=1):
+        cells = [merged.get((r, c), cell.value) for c, cell in enumerate(row, start=1)]
+        rows.append(["" if v is None else str(v).strip() for v in cells])
+    notes = []
+    if merged:
+        notes.append(f"Filled {len(ws.merged_cells.ranges)} merged cell ranges.")
+    if len(wb.sheetnames) > 1:
+        notes.append(f"Read only the first of {len(wb.sheetnames)} sheets, “{ws.title}”.")
     return rows, notes
 
 
-def _read_csv_text(raw_bytes: bytes) -> Tuple[List[List[str]], str, str, List[str]]:
-    """Detect encoding and delimiter, then parse raw CSV/TSV bytes into uniform rows."""
+def sniff_bytes(raw: bytes, name: str = "file.csv", content_type: str = "") -> SniffResult:
+    """Read a file that's already in memory."""
+    if not raw.strip():
+        raise ValueError(f"{name} is empty.")
     notes: List[str] = []
-    encoding, conf = detect_encoding(raw_bytes)
-    notes.append(f"Detected character encoding '{encoding}' (confidence: {conf:.2f})")
+    if name.lower().endswith(EXCEL) or "spreadsheetml" in content_type.lower():
+        rows, notes = _read_xlsx(raw)
+        encoding, delimiter = "binary/xlsx", ","
+    else:
+        encoding, _ = detect_encoding(raw)
+        text = raw.decode(encoding, errors="replace").replace("\x00", "")
+        delimiter = detect_delimiter(text.splitlines()[:60])
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
-    try:
-        text = raw_bytes.decode(encoding)
-    except UnicodeDecodeError:
-        text = raw_bytes.decode("cp1252", errors="replace")
-        encoding = "cp1252"
-        notes.append("Fallback to CP1252 with character replacement")
+    width = max((len([c for c in r if c.strip()]) for r in rows[:40]), default=0)
+    if width < 2:
+        raise ValueError(f"{name} doesn’t look like a table. Every line has a single value.")
 
-    # Detect delimiter
-    sample_lines = text.splitlines()[:50]
-    delimiter = detect_delimiter(sample_lines)
-    notes.append(f"Detected delimiter '{delimiter}'")
+    lengths = [len(r) for r in rows[:200] if any(c.strip() for c in r)]
+    usual = max(set(lengths), key=lengths.count)
+    skipped = 0
+    while skipped < len(rows) and _is_preamble_row(rows[skipped], width, usual):
+        skipped += 1
+    preamble = [" ".join(dict.fromkeys(c.strip() for c in r if c.strip())) for r in rows[:skipped]]
+    body = rows[skipped:]
+    if len(body) < 2:
+        raise ValueError(f"{name} has a header but no rows.")
 
-    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    rows = [list(r) for r in reader]
-    return rows, encoding, delimiter, notes
+    first, second = body[0], body[1]
+    # A real sub-header is full of words under a header that has gaps or repeats.
+    named = [c.strip() for c in first if c.strip()]
+    gappy = len(named) < len(second) or len(set(named)) < len(named)
+    has_number = any(c.strip() and any(ch.isdigit() for ch in c) for c in second)
+    joined = len(body) > 2 and gappy and not has_number and sum(bool(c.strip()) for c in second) > 1
+    headers = _combine_headers(first, second) if joined else _unique(first)
+    data = [r for r in body[2 if joined else 1:] if any(c.strip() for c in r)]
+    if not data:
+        raise ValueError(f"{name} has a header but no rows.")
+
+    n = len(headers)
+    longer = sum(1 for r in data if any(c.strip() for c in r[n:]))
+    if longer:
+        notes.append(f"{longer} rows have more cells than the header. The extra cells were dropped.")
+    padded = [(r + [""] * n)[:n] for r in data]
+    columns = [pa.array([row[i] if row[i] != "" else None for row in padded], pa.string()) for i in range(n)]
+    return SniffResult(
+        pa.Table.from_arrays(columns, names=headers), encoding, delimiter, skipped, skipped, joined, headers,
+        [p for p in preamble if p], notes,
+    )
 
 
 def sniff(source: Union[str, Path]) -> SniffResult:
-    """Sniff, clean, and load a tabular dataset from a local path or HTTP(S) URL.
+    """Read a local file or an http(s) URL.
 
-    Parameters
-    ----------
-    source : str or Path
-        File path (.csv, .tsv, .xlsx) or HTTP/HTTPS URL.
-
-    Returns
-    -------
-    SniffResult
-        Object containing the parsed PyArrow table (all varchar), cleaned CSV path,
-        and comprehensive sniffing metadata.
+    This follows any URL it's given, so call it only with a source the operator
+    chose. The public API goes through ``security.fetch_public_file`` instead.
     """
-    notes: List[str] = []
-    etag: Optional[str] = None
-    last_modified: Optional[str] = None
-
-    source_str = str(source)
-    is_url = source_str.startswith("http://") or source_str.startswith("https://")
-
-    # 1. Fetch or read raw bytes
-    if is_url:
+    text = str(source)
+    if text.startswith(("http://", "https://")):
         with httpx.Client(timeout=30.0, follow_redirects=True) as client:
-            resp = client.get(source_str)
+            resp = client.get(text)
             resp.raise_for_status()
-            etag = resp.headers.get("etag")
-            last_modified = resp.headers.get("last-modified")
-            raw_bytes = resp.content
-            notes.append(f"Fetched URL {source_str} ({len(raw_bytes)} bytes)")
-        is_xlsx = (
-            source_str.lower().endswith((".xlsx", ".xlsm", ".xltx"))
-            or "spreadsheetml" in resp.headers.get("content-type", "").lower()
-        )
-    else:
-        path = Path(source)
-        if not path.exists():
-            raise FileNotFoundError(f"Dataset source file not found: {source}")
-        raw_bytes = path.read_bytes()
-        mtime = path.stat().st_mtime
-        last_modified = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
-        is_xlsx = path.suffix.lower() in (".xlsx", ".xlsm", ".xltx")
-        notes.append(f"Read local file {path.name} ({len(raw_bytes)} bytes)")
-
-    # 2. Extract initial matrix of rows
-    if is_xlsx:
-        rows, xlsx_notes = _read_xlsx(raw_bytes)
-        notes.extend(xlsx_notes)
-        encoding = "binary/xlsx"
-        delimiter = ","
-    else:
-        rows, encoding, delimiter, csv_notes = _read_csv_text(raw_bytes)
-        notes.extend(csv_notes)
-
-    if not rows:
-        raise ValueError(f"Source {source} contains no data rows")
-
-    # 3. Detect and strip preamble rows
-    max_cols = max((len([c for c in r if c.strip()]) for r in rows[:25]), default=1)
-    preamble_rows_stripped = 0
-    while preamble_rows_stripped < len(rows) and _is_preamble_row(
-        rows[preamble_rows_stripped], max_cols
-    ):
-        preamble_rows_stripped += 1
-
-    if preamble_rows_stripped > 0:
-        notes.append(f"Stripped {preamble_rows_stripped} preamble rows before table header")
-
-    table_rows = rows[preamble_rows_stripped:]
-    if not table_rows:
-        raise ValueError(f"Source {source} has no tabular data after stripping preambles")
-
-    header_row_index = preamble_rows_stripped
-
-    # 4. Check for 2-row merged headers
-    r0 = table_rows[0]
-    r1 = table_rows[1] if len(table_rows) > 1 else None
-
-    merged_header_fixed = False
-    if r1 is not None and len(table_rows) > 2:
-        # Check if r1 has numbers: if r1 contains numbers, it is data, not a sub-header
-        has_numeric = any(
-            c.replace(",", "").replace(".", "").replace("-", "").isdigit()
-            for c in r1
-            if c.strip()
-        )
-        # Check if r0 has blanks or if it's an unrolled XLSX with duplicate parent headers
-        has_gaps = any(not c.strip() for c in r0)
-        has_duplicates = len(set(c for c in r0 if c.strip())) < len([c for c in r0 if c.strip()])
-
-        if not has_numeric and (has_gaps or has_duplicates):
-            merged_header_fixed = True
-            final_headers = _combine_headers(r0, r1)
-            data_rows = table_rows[2:]
-            notes.append(f"Repaired 2-row merged header into {len(final_headers)} columns")
-        else:
-            final_headers = [c.strip() or f"col_{i}" for i, c in enumerate(r0)]
-            data_rows = table_rows[1:]
-    else:
-        final_headers = [c.strip() or f"col_{i}" for i, c in enumerate(r0)]
-        data_rows = table_rows[1:]
-
-    # Remove completely empty trailing rows
-    while data_rows and not any(c.strip() for c in data_rows[-1]):
-        data_rows.pop()
-
-    num_cols = len(final_headers)
-
-    # 5. Write cleaned data to a temporary CSV for DuckDB
-    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8", newline="") as tmp:
-        writer = csv.writer(tmp)
-        writer.writerow(final_headers)
-        for r in data_rows:
-            padded = (r + [""] * num_cols)[:num_cols]
-            writer.writerow(padded)
-        cleaned_path = Path(tmp.name)
-
-    # 6. Load into DuckDB with all_varchar=True so downstream normalizer controls typing
-    con = duckdb.connect()
-    try:
-        # Escape path for SQL query
-        safe_path = str(cleaned_path).replace("'", "''")
-        query_sql = f"SELECT * FROM read_csv('{safe_path}', all_varchar=true, auto_detect=true)"
-        rel = con.query(query_sql) if hasattr(con, "query") else con.execute(query_sql)
-        if hasattr(rel, "to_arrow_table"):
-            tbl = rel.to_arrow_table()
-        elif hasattr(rel, "fetch_arrow_table"):
-            tbl = rel.fetch_arrow_table()
-        elif hasattr(rel, "arrow"):
-            arr = rel.arrow()
-            tbl = arr.read_all() if hasattr(arr, "read_all") else arr
-        elif hasattr(con, "to_arrow_table"):
-            tbl = con.to_arrow_table()
-        elif hasattr(con, "fetch_arrow_table"):
-            tbl = con.fetch_arrow_table()
-        else:
-            batches = rel.fetch_record_batch() if hasattr(rel, "fetch_record_batch") else []
-            tbl = pa.Table.from_batches(batches) if batches else pa.Table.from_pydict({})
-    finally:
-        con.close()
-
-    # Capture preview of cleaned text (first 50 lines)
-    preview_lines = [",".join(final_headers)]
-    for r in data_rows[:49]:
-        preview_lines.append(",".join(r))
-    cleaned_text = "\n".join(preview_lines)
-
-    notes.append(f"Successfully loaded {len(tbl):,} rows across {len(final_headers)} columns into Arrow table")
-
-    return SniffResult(
-        table=tbl,
-        cleaned_path=cleaned_path,
-        cleaned_text=cleaned_text,
-        encoding=encoding,
-        delimiter=delimiter,
-        header_row_index=header_row_index,
-        preamble_rows_stripped=preamble_rows_stripped,
-        merged_header_fixed=merged_header_fixed,
-        columns=final_headers,
-        notes=notes,
-        etag=etag,
-        last_modified=last_modified,
-    )
+        result = sniff_bytes(resp.content, Path(text.split("?")[0]).name or "download.csv",
+                             resp.headers.get("content-type", ""))
+        result.etag = resp.headers.get("etag")
+        result.last_modified = resp.headers.get("last-modified")
+        return result
+    path = Path(source)
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {source}")
+    result = sniff_bytes(path.read_bytes(), path.name)
+    result.last_modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat()
+    return result
